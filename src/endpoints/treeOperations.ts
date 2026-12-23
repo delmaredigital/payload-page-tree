@@ -4,6 +4,7 @@ import { foldersAreCollections } from '../folders.js'
 import type { MovePayload, ReorderPayload, CreatePayload, BuildSlugFn, FolderDocument, SlugHistoryEntry } from '../types.js'
 import { trustedRead, userRead } from '../utils/readAccess.js'
 import { slugify } from '../utils/getFolderPath.js'
+import { getRedirectMap } from '../utils/redirectMap.js'
 import { updatePage } from '../utils/updatePage.js'
 import {
   findAvailableSegment,
@@ -71,6 +72,21 @@ async function resolveReadablePageCollection(
 function operationErrorStatus(error: unknown): number {
   const status = typeof error === 'object' && error !== null && 'status' in error ? error.status : undefined
   return status === 403 || status === 404 ? status : 500
+}
+
+/** Postgres stops one of two changes that wait for each other, and SQLite one that waits too long. */
+function isBusy(error: unknown): boolean {
+  for (let cause = error; typeof cause === 'object' && cause !== null; cause = (cause as { cause?: unknown }).cause) {
+    if (/^(40P01|40001|SQLITE_BUSY.*)$/.test(String((cause as { code?: unknown }).code))) return true
+  }
+  return false
+}
+
+function failure(error: unknown, fallback: string): Response {
+  if (isBusy(error)) {
+    return Response.json({ error: 'Someone else changed the same pages at that moment. Please try again.' }, { status: 503 })
+  }
+  return Response.json({ error: error instanceof Error ? error.message : fallback }, { status: operationErrorStatus(error) })
 }
 
 /**
@@ -163,10 +179,7 @@ export function createMoveHandler(options: TreeEndpointOptions): PayloadHandler 
       return Response.json({ success: true })
     } catch (error) {
       console.error('[payload-page-tree] Move error:', error)
-      return Response.json(
-        { error: error instanceof Error ? error.message : 'Move failed' },
-        { status: operationErrorStatus(error) },
-      )
+      return failure(error, 'Move failed')
     }
   }
 }
@@ -223,10 +236,7 @@ export function createReorderHandler(options: TreeEndpointOptions): PayloadHandl
       return Response.json({ success: true })
     } catch (error) {
       console.error('[payload-page-tree] Reorder error:', error)
-      return Response.json(
-        { error: error instanceof Error ? error.message : 'Reorder failed' },
-        { status: operationErrorStatus(error) },
-      )
+      return failure(error, 'Reorder failed')
     }
   }
 }
@@ -327,10 +337,7 @@ export function createCreateHandler(options: TreeEndpointOptions): PayloadHandle
       }
     } catch (error) {
       console.error('[payload-page-tree] Create error:', error)
-      return Response.json(
-        { error: error instanceof Error ? error.message : 'Create failed' },
-        { status: operationErrorStatus(error) },
-      )
+      return failure(error, 'Create failed')
     }
   }
 }
@@ -475,13 +482,7 @@ export function createDeleteHandler(options: TreeEndpointOptions): PayloadHandle
       return Response.json({ success: true })
     } catch (error) {
       console.error('[payload-page-tree] Delete error:', error)
-      const status = typeof error === 'object' && error !== null && 'status' in error
-        ? error.status
-        : undefined
-      return Response.json(
-        { error: error instanceof Error ? error.message : 'Delete failed' },
-        { status: status === 403 || status === 404 ? status : 500 },
-      )
+      return failure(error, 'Delete failed')
     }
   }
 }
@@ -613,10 +614,7 @@ export function createDuplicateHandler(options: TreeEndpointOptions): PayloadHan
       return Response.json({ success: true, id: result.id, title: newTitle, pageSegment: newPageSegment })
     } catch (error) {
       console.error('[payload-page-tree] Duplicate error:', error)
-      return Response.json(
-        { error: error instanceof Error ? error.message : 'Duplicate failed' },
-        { status: operationErrorStatus(error) },
-      )
+      return failure(error, 'Duplicate failed')
     }
   }
 }
@@ -649,10 +647,7 @@ export function createStatusHandler(options: TreeEndpointOptions): PayloadHandle
       return Response.json({ success: true })
     } catch (error) {
       console.error('[payload-page-tree] Status update error:', error)
-      return Response.json(
-        { error: error instanceof Error ? error.message : 'Status update failed' },
-        { status: operationErrorStatus(error) },
-      )
+      return failure(error, 'Status update failed')
     }
   }
 }
@@ -712,10 +707,7 @@ export function createRenameHandler(options: TreeEndpointOptions): PayloadHandle
       return Response.json({ success: true })
     } catch (error) {
       console.error('[payload-page-tree] Rename error:', error)
-      return Response.json(
-        { error: error instanceof Error ? error.message : 'Rename failed' },
-        { status: operationErrorStatus(error) },
-      )
+      return failure(error, 'Rename failed')
     }
   }
 }
@@ -796,10 +788,7 @@ export function createRegenerateSlugsHandler(options: TreeEndpointOptions): Payl
       })
     } catch (error) {
       console.error('[payload-page-tree] Regenerate slugs error:', error)
-      return Response.json(
-        { error: error instanceof Error ? error.message : 'Regenerate slugs failed' },
-        { status: operationErrorStatus(error) },
-      )
+      return failure(error, 'Regenerate slugs failed')
     }
   }
 }
@@ -862,10 +851,7 @@ export function createMigrateHandler(options: TreeEndpointOptions): PayloadHandl
       })
     } catch (error) {
       console.error('[payload-page-tree] Migrate error:', error)
-      return Response.json(
-        { error: error instanceof Error ? error.message : 'Migration failed' },
-        { status: 500 },
-      )
+      return failure(error, 'Migration failed')
     }
   }
 }
@@ -898,34 +884,7 @@ export function createRedirectsHandler(options: TreeEndpointOptions): PayloadHan
         )
       }
 
-      // Find all pages with slug history
-      const { docs: pages } = await req.payload.find({
-        ...userRead(req),
-        collection: collection as CollectionSlug,
-        where: {
-          'slugHistory.slug': { exists: true },
-        },
-        limit: 0,
-        depth: 0,
-      })
-
-      // Build redirect map from slugHistory
-      const redirects: Array<{ from: string; to: string }> = []
-
-      for (const page of pages) {
-        const pageDoc = page as unknown as { slug: string; slugHistory?: Array<{ slug: string }> }
-        if (pageDoc.slug && pageDoc.slugHistory?.length) {
-          for (const entry of pageDoc.slugHistory) {
-            // Only add if the old slug is different from current
-            if (entry.slug && entry.slug !== pageDoc.slug) {
-              // Add leading slash for URL format
-              const from = entry.slug.startsWith('/') ? entry.slug : `/${entry.slug}`
-              const to = pageDoc.slug.startsWith('/') ? pageDoc.slug : `/${pageDoc.slug}`
-              redirects.push({ from, to })
-            }
-          }
-        }
-      }
+      const redirects = await getRedirectMap(req.payload, collection, userRead(req))
 
       return Response.json({
         redirects,
@@ -933,10 +892,7 @@ export function createRedirectsHandler(options: TreeEndpointOptions): PayloadHan
       })
     } catch (error) {
       console.error('[payload-page-tree] Redirects error:', error)
-      return Response.json(
-        { error: error instanceof Error ? error.message : 'Failed to get redirects' },
-        { status: 500 },
-      )
+      return failure(error, 'Failed to get redirects')
     }
   }
 }
@@ -1013,10 +969,7 @@ export function createRestoreSlugHandler(options: TreeEndpointOptions): PayloadH
       })
     } catch (error) {
       console.error('[payload-page-tree] Restore slug error:', error)
-      return Response.json(
-        { error: error instanceof Error ? error.message : 'Failed to restore slug' },
-        { status: operationErrorStatus(error) },
-      )
+      return failure(error, 'Failed to restore slug')
     }
   }
 }
@@ -1121,10 +1074,7 @@ export function createEditUrlHandler(options: TreeEndpointOptions): PayloadHandl
       return Response.json({ success: true })
     } catch (error) {
       console.error('[payload-page-tree] Edit URL error:', error)
-      return Response.json(
-        { error: error instanceof Error ? error.message : 'Edit URL failed' },
-        { status: operationErrorStatus(error) },
-      )
+      return failure(error, 'Edit URL failed')
     }
   }
 }
@@ -1204,10 +1154,7 @@ export function createCheckSegmentHandler(options: TreeEndpointOptions): Payload
       return Response.json({ available, slugifiedSegment })
     } catch (error) {
       console.error('[payload-page-tree] Check segment error:', error)
-      return Response.json(
-        { error: error instanceof Error ? error.message : 'Check segment failed' },
-        { status: operationErrorStatus(error) },
-      )
+      return failure(error, 'Check segment failed')
     }
   }
 }
@@ -1250,10 +1197,7 @@ export function createFolderImpactHandler(options: TreeEndpointOptions): Payload
       return Response.json({ childPageCount })
     } catch (error) {
       console.error('[payload-page-tree] Folder impact error:', error)
-      return Response.json(
-        { error: error instanceof Error ? error.message : 'Folder impact failed' },
-        { status: operationErrorStatus(error) },
-      )
+      return failure(error, 'Folder impact failed')
     }
   }
 }

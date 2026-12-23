@@ -12,6 +12,10 @@ type Version = TypeWithVersion<Data & { _status?: Status }> & {
   snapshot?: boolean
 }
 
+/** Whether a page has this status, in some language. */
+const has = (status: Status, value: string) =>
+  status && typeof status === 'object' ? Object.values(status).includes(value) : status === value
+
 interface PageUpdate {
   collection: string
   id: string | number
@@ -34,8 +38,6 @@ function hasNewerDraft(live: Status, newest: Status): boolean {
   if (foldersAreCollections && live && newest && typeof live === 'object' && typeof newest === 'object') {
     return Object.keys(live).some((locale) => live[locale] === 'published' && newest[locale] === 'draft')
   }
-  const has = (status: Status, value: string) =>
-    status && typeof status === 'object' ? Object.values(status).includes(value) : status === value
   return has(live, 'published') && has(newest, 'draft')
 }
 
@@ -107,9 +109,19 @@ export async function updatePage(req: PayloadRequest, { collection: slug, id, da
     if (inTransaction) await holdPage(req, slug, id)
     const live = await findLive()
     let [draft] = await findLatest()
-    // The new versions get the time of this request, not the time they were saved. What an
-    // editor saved while waiting for us is then newer, and stays the newest version.
-    let time = Math.max(asked, draft ? new Date(draft.updatedAt).getTime() + 1 : 0)
+    // What we save gets the time of this request, not the time it was saved. What an editor
+    // saved while waiting for us is then newer, and stays the newest version. That save can
+    // have begun just before this request, so take a second off, but never go back in time.
+    const after = (date: unknown) => (date ? new Date(date as string).getTime() + 1 : 0)
+    let time = Math.max(asked - 1000, after(live?.updatedAt), after(draft?.updatedAt))
+    /** The admin only offers to publish a draft that is newer than the live page. */
+    const dateLivePage = async () => {
+      const saved = inTransaction && config.timestamps !== false && (await findLive())
+      // The whole page: before Payload 3.48 an update of one column emptied every array and block field.
+      if (saved && has(saved._status, 'published')) {
+        await db.updateOne({ collection, id, req, data: { ...saved, updatedAt: new Date(time++).toISOString() } })
+      }
+    }
     const dateNewVersions = async () => {
       // Without a transaction they could be an editor's
       if (!inTransaction) return
@@ -120,6 +132,7 @@ export async function updatePage(req: PayloadRequest, { collection: slug, id, da
 
     if (!draft || !hasNewerDraft(live?._status, draft.version._status)) {
       await save('newest')
+      await dateLivePage()
       await dateNewVersions()
     } else {
       // Where the rules do not allow the draft, Payload would save a copy of the live page over it.
@@ -159,6 +172,7 @@ export async function updatePage(req: PayloadRequest, { collection: slug, id, da
       ;[draft = newest] = await findVersions({ id: { equals: newest.id } })
       try {
         await save('live')
+        await dateLivePage()
         await dateNewVersions()
         // An autosaved draft is saved in place, as the editor does. Payload looks for it by date.
         const autosave = Boolean(draft.autosave)
