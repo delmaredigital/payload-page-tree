@@ -29,8 +29,9 @@ export async function siteConfig({ db, plugin = {}, collections = [], localizati
         slug: 'pages',
         versions: { drafts: true },
         access: {
-          // Readers see and change everything but a page marked secret.
+          // Readers see every page but a secret one, and change none.
           read: ({ req }) => (req.user as { role?: Role } | null)?.role === 'editor' || { secret: { not_equals: true } },
+          create: ({ req }) => (req.user as { role?: Role } | null)?.role === 'editor',
           update: ({ req }) => (req.user as { role?: Role } | null)?.role === 'editor',
         },
         fields: [{ name: 'title', type: 'text' }, { name: 'slug', type: 'text' }, { name: 'secret', type: 'checkbox' }],
