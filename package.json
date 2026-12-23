@@ -37,6 +37,8 @@
     "clean": "rm -rf dist",
     "prepublishOnly": "pnpm build",
     "test": "vitest run",
+    "test:postgres": "sh scripts/test-postgres.sh",
+    "typecheck": "tsc --noEmit --emitDeclarationOnly false",
     "test:watch": "vitest"
   },
   "peerDependencies": {
@@ -59,6 +61,8 @@
     "sonner": "^2.0.7"
   },
   "devDependencies": {
+    "@payloadcms/db-postgres": "^3.90.0",
+    "@payloadcms/db-sqlite": "^3.90.0",
     "@payloadcms/next": "^3.90.0",
     "@payloadcms/ui": "^3.90.0",
     "@swc/cli": "^0.6.0",

@@ -1,0 +1,63 @@
+import { buildConfig, handleEndpoints, type CollectionConfig, type Config, type Payload, type Plugin, type SanitizedConfig } from 'payload'
+import { testDatabase } from '../database.js'
+import { pageTreePlugin, type PageTreePluginConfig } from '../../src/index.js'
+
+export type Role = 'editor' | 'reader'
+
+/** A small site with the plugin on it. */
+export async function siteConfig({ db, plugin = {}, collections = [], localization, plugins = (tree) => [tree] }: {
+  db?: Config['db']
+  plugin?: PageTreePluginConfig
+  collections?: CollectionConfig[]
+  localization?: Config['localization']
+  /** The site's plugins, around this one. */
+  plugins?: (tree: Plugin) => Plugin[]
+} = {}): Promise<SanitizedConfig> {
+  return buildConfig({
+    secret: 'page-tree-test-secret',
+    telemetry: false,
+    typescript: { autoGenerate: false },
+    db: db ?? (await testDatabase()),
+    admin: { user: 'users' },
+    ...(localization ? { localization } : {}),
+    collections: [
+      { slug: 'users', auth: true, fields: [{ name: 'role', type: 'text', saveToJWT: true }] },
+      { slug: 'members', auth: true, fields: [] },
+      {
+        slug: 'pages',
+        versions: { drafts: true },
+        access: {
+          // Readers see and change everything but a page marked secret.
+          read: ({ req }) => (req.user as { role?: Role } | null)?.role === 'editor' || { secret: { not_equals: true } },
+          update: ({ req }) => (req.user as { role?: Role } | null)?.role === 'editor',
+        },
+        fields: [{ name: 'title', type: 'text' }, { name: 'slug', type: 'text' }, { name: 'secret', type: 'checkbox' }],
+      },
+      { slug: 'posts', fields: [{ name: 'title', type: 'text' }, { name: 'slug', type: 'text' }] },
+      ...collections,
+    ],
+    plugins: plugins(pageTreePlugin({ collections: ['pages', 'posts'], ...plugin })),
+  })
+}
+
+/** Sign-ins and HTTP requests through Payload's own router. */
+export async function client(config: SanitizedConfig, payload: Payload, payloadInstanceCacheKey?: string) {
+  const tokens: Record<string, string> = {}
+  for (const [name, collection] of [['editor', 'users'], ['reader', 'users'], ['member', 'members']] as const) {
+    const login = { email: `${name}@example.com`, password: 'test-password' }
+    await payload.create({ overrideAccess: true, collection, data: { ...login, ...(collection === 'users' ? { role: name } : {}) } as never })
+    tokens[name] = (await payload.login({ collection, data: login })).token!
+  }
+  return async (method: string, path: string, body?: unknown, as: keyof typeof tokens | null = 'editor') => {
+    const response = await handleEndpoints({
+      config,
+      payloadInstanceCacheKey,
+      request: new Request(`http://localhost/api${path}`, {
+        method,
+        headers: { ...(as ? { Authorization: `JWT ${tokens[as]}` } : {}), 'Content-Type': 'application/json' },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      }),
+    })
+    return { status: response.status, body: await response.json().catch(() => null) }
+  }
+}
