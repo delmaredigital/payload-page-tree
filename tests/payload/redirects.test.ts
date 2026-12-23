@@ -1,5 +1,5 @@
 /** Old addresses lead to the page that had them, unless another page is there now. */
-import { getPayload, type Payload } from 'payload'
+import { getPayload, type CollectionConfig, type Payload, type PayloadRequest } from 'payload'
 import { beforeAll, expect, it } from 'vitest'
 import { getRedirectMap } from '../../src/index.js'
 import { client, siteConfig } from './site.js'
@@ -10,7 +10,7 @@ let api: Awaited<ReturnType<typeof client>>
 
 beforeAll(async () => {
   const config = await siteConfig({
-    plugin: { collections: ['shop', 'plain', 'words'] },
+    plugin: { collections: ['shop', 'plain', 'words', 'places', 'things'] },
     localization: { locales: ['en', 'es'], defaultLocale: 'en' },
     collections: [
       {
@@ -22,6 +22,13 @@ beforeAll(async () => {
       },
       { slug: 'plain', fields: [{ name: 'title', type: 'text' }, { name: 'slug', type: 'text' }] },
       { slug: 'words', versions: { drafts: true }, fields: [{ name: 'title', type: 'text', localized: true }, { name: 'slug', type: 'text' }] },
+      // An address per language, and one for all. Visitors read what is published, as the documentation sets it up.
+      ...[true, false].map((localized) => ({
+        slug: localized ? 'places' : 'things',
+        versions: { drafts: true },
+        access: { read: ({ req }: { req: PayloadRequest }) => Boolean(req.user) || { _status: { equals: 'published' } } },
+        fields: [{ name: 'title', type: 'text', localized: true }, { name: 'slug', type: 'text', localized }],
+      }) as CollectionConfig),
     ],
   })
   payload = await getPayload({ config, key: 'redirects' })
@@ -118,4 +125,39 @@ it('tells nobody about pages they may not read', async () => {
   await move(secret, 'hush-c')
   expect(await redirects('hush', 'shop', { overrideAccess: false })).toEqual(['/hush-a /hush-b'])
   expect(await redirects('hush')).toEqual(['/hush-a /hush-c'])
+})
+
+it.each(['places', 'things'])('finds old addresses when a status or address is kept per language (%s)', async (slug) => {
+  const collection = slug as never
+  const inLanguage = (locale: 'en' | 'es') => ({ overrideAccess: true, collection, locale: locale as never })
+  const moved = async (locale: 'en' | 'es', pageSegment: string, status = 'published') => {
+    const { id } = await payload.create({ ...inLanguage(locale), data: { title: pageSegment, pageSegment, _status: 'published' } as never })
+    await payload.update({ ...inLanguage(locale), id, data: { pageSegment: `${pageSegment}-new`, _status: status } as never })
+  }
+  await moved('en', 'tongue-a')
+  await moved('es', 'tongue-b')
+  await moved('en', 'tongue-c', 'draft')
+  // Without an address
+  await payload.create({ ...inLanguage('en'), draft: true, data: { title: '' } as never })
+
+  const [a, b, c] = ['a', 'b', 'c'].map((name) => `/tongue-${name} /tongue-${name}-new`)
+  // An address that only exists in Spanish is no address in English, the default language
+  const spanish = slug === 'things' ? [b] : []
+  expect(await redirects('tongue', slug)).toEqual([a, ...spanish, c])
+  expect(await redirects('tongue', slug, { overrideAccess: false })).toEqual([a, ...spanish])
+  for (const locale of ['es', 'all']) {
+    const req = { locale } as PayloadRequest
+    const found = await redirects('tongue', slug, { req })
+    if (locale === 'es') expect(found).toContain(b)
+    else expect(found).toEqual([a, ...spanish])
+    expect(req.locale).toBe(locale)
+  }
+  // The history is one for all languages, so an old address leads to the one in the language asked for
+  const { id } = await payload.create({ ...inLanguage('en'), data: { title: 'Team', pageSegment: 'team-old', _status: 'published' } as never })
+  if (slug === 'places') {
+    await payload.update({ ...inLanguage('en'), id, data: { pageSegment: 'team', _status: 'published' } as never })
+    await payload.update({ ...inLanguage('es'), id, data: { title: 'Equipo', pageSegment: 'equipo', _status: 'published' } as never })
+    expect(await redirects('team-old', slug)).toEqual(['/team-old /team'])
+    expect(await redirects('team-old', slug, { req: { locale: 'es' } as PayloadRequest, overrideAccess: true })).toEqual(['/team-old /equipo'])
+  }
 })

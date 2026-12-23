@@ -2,6 +2,8 @@ import type { Payload, CollectionSlug } from 'payload'
 import type { SlugHistoryEntry } from '../types.js'
 import { readAccessOptions, type ReadAccessOptions } from './readAccess.js'
 
+type Field = { name?: string; localized?: boolean }
+
 interface RedirectEntry {
   from: string
   to: string
@@ -17,6 +19,8 @@ interface RedirectEntry {
  * READ access defaults to enforced when req is supplied. Without req, the legacy
  * trusted server behavior (overrideAccess: true) is preserved. Explicit
  * overrideAccess takes precedence; false without req applies anonymous READ rules.
+ * With localized slugs, the redirects lead to the address in the language of req, and without
+ * req to the one in the default language. The history does not say which language an address was in.
  * @returns Array of redirect entries mapping old URLs to new URLs
  *
  * @example
@@ -38,7 +42,8 @@ export async function getRedirectMap(
   collection: string,
   options: ReadAccessOptions = {},
 ): Promise<RedirectEntry[]> {
-  const { fields = [], versions } = (payload.collections?.[collection as CollectionSlug]?.config ?? {}) as { fields?: { name?: string; localized?: boolean }[]; versions?: { drafts?: unknown } }
+  const config = (payload.collections?.[collection as CollectionSlug]?.config ?? {}) as { fields?: Field[]; flattenedFields?: Field[]; versions?: { drafts?: unknown } }
+  const { versions, fields = [] } = config
   // Payload 4 keeps a status per language. A page is live when one of them is published.
   const { localization } = payload.config ?? {}
   const perLanguage = Boolean(versions?.drafts && localization && fields.some(({ name, localized }) => name === '_status' && localized))
@@ -49,19 +54,60 @@ export async function getRedirectMap(
     return values[requested ?? ''] ?? values[localization.defaultLocale]
   }
 
-  // Every page and not only those with a history: another page can have an old address by now
-  const { docs } = await payload.find({
-    ...readAccessOptions(options),
-    collection: collection as CollectionSlug,
-    where: { slug: { exists: true } },
-    select: { slug: true, slugHistory: true, ...(versions?.drafts ? { _status: true } : {}) } as never,
-    ...(perLanguage ? { locale: 'all' as never } : {}),
-    limit: 0,
-    pagination: false,
-    depth: 0,
-  })
+  const select = { slug: true, slugHistory: true, ...(versions?.drafts ? { _status: true } : {}) }
+  const read = async (query: object) => {
+    const { req } = options
+    const asked = req && { locale: req.locale, fallbackLocale: req.fallbackLocale }
+    try {
+      const { docs } = await payload.find({
+        ...readAccessOptions(options),
+        collection: collection as CollectionSlug,
+        select: select as never,
+        limit: 0,
+        pagination: false,
+        depth: 0,
+        ...query,
+      })
+      return docs as unknown as Record<string, unknown>[]
+    } finally {
+      // Payload changes the language of the request to that of the query
+      if (req) Object.assign(req, asked)
+    }
+  }
+
+  /**
+   * MongoDB finds nothing when a query for all languages has a condition on a localized field, and a
+   * read rule often has one: `_status` equals `published`. So ask once per language, and put the
+   * answers together as Payload returns all languages.
+   */
+  const readEachLanguage = async (languages: string[]) => {
+    const localized = new Set((config.flattenedFields ?? fields).filter((field) => field.localized).map(({ name }) => name))
+    const pages = new Map<string, Record<string, unknown>>()
+    for (const locale of languages) {
+      for (const doc of await read({ locale, fallbackLocale: false })) {
+        const page = pages.get(String(doc.id)) ?? { id: doc.id }
+        for (const name of Object.keys(select)) {
+          page[name] = localized.has(name) ? { ...(page[name] as object), [locale]: doc[name] } : doc[name]
+        }
+        pages.set(String(doc.id), page)
+      }
+    }
+    return [...pages.values()]
+  }
+
+  // Every page and not only those with a history: another page can have an old address by now.
+  // Pages without an address are skipped below.
+  const ruled = readAccessOptions(options).overrideAccess === false
+  const docs = !perLanguage || !localization
+    ? await read({
+        where: { slug: { exists: true } },
+        ...(localization && requested === 'all' ? { locale: localization.defaultLocale } : {}),
+      })
+    : ruled && payload.db.name === 'mongoose'
+      ? await readEachLanguage(localization.localeCodes)
+      : await read({ locale: 'all' })
   const path = (slug: string) => (slug.startsWith('/') ? slug : `/${slug}`)
-  const pages = (docs as unknown as Record<string, unknown>[]).flatMap((page) => {
+  const pages = docs.flatMap((page) => {
     const slug = inLanguage(page.slug) as string | undefined
     const status = page._status && typeof page._status === 'object' ? Object.values(page._status) : [page._status]
     // Without drafts there is no status, and every page is live
