@@ -1,14 +1,17 @@
 import { sqliteAdapter } from '@payloadcms/db-sqlite'
-import { buildConfig, handleEndpoints, type CollectionConfig, type Payload, type SanitizedConfig } from 'payload'
+import { buildConfig, handleEndpoints, type CollectionConfig, type Config, type Payload, type Plugin, type SanitizedConfig } from 'payload'
 import { pageTreePlugin, type PageTreePluginConfig } from '../../src/index.js'
 
 export type Role = 'editor' | 'reader'
 
 /** A small site with the plugin on it. The same config runs on Payload 3 and on Payload 4. */
-export function siteConfig({ url = ':memory:', plugin = {}, collections = [] }: {
+export function siteConfig({ url = ':memory:', plugin = {}, collections = [], localization, plugins = (tree) => [tree] }: {
   url?: string
   plugin?: PageTreePluginConfig
   collections?: CollectionConfig[]
+  localization?: Config['localization']
+  /** The site's plugins, around this one. */
+  plugins?: (tree: Plugin) => Plugin[]
 } = {}): Promise<SanitizedConfig> {
   return buildConfig({
     secret: 'page-tree-test-secret',
@@ -16,6 +19,7 @@ export function siteConfig({ url = ':memory:', plugin = {}, collections = [] }: 
     typescript: { autoGenerate: false },
     db: sqliteAdapter({ client: { url } }),
     admin: { user: 'users' },
+    ...(localization ? { localization } : {}),
     collections: [
       { slug: 'users', auth: true, fields: [{ name: 'role', type: 'text', saveToJWT: true }] },
       { slug: 'members', auth: true, fields: [] },
@@ -32,12 +36,12 @@ export function siteConfig({ url = ':memory:', plugin = {}, collections = [] }: 
       { slug: 'posts', fields: [{ name: 'title', type: 'text' }, { name: 'slug', type: 'text' }] },
       ...collections,
     ],
-    plugins: [pageTreePlugin({ collections: ['pages', 'posts'], ...plugin })],
+    plugins: plugins(pageTreePlugin({ collections: ['pages', 'posts'], ...plugin })),
   })
 }
 
 /** Sign-ins and HTTP requests through Payload's own router. */
-export async function client(config: SanitizedConfig, payload: Payload) {
+export async function client(config: SanitizedConfig, payload: Payload, payloadInstanceCacheKey?: string) {
   const tokens: Record<string, string> = {}
   for (const [name, collection] of [['editor', 'users'], ['reader', 'users'], ['member', 'members']] as const) {
     const login = { email: `${name}@example.com`, password: 'test-password' }
@@ -47,6 +51,7 @@ export async function client(config: SanitizedConfig, payload: Payload) {
   return async (method: string, path: string, body?: unknown, as: keyof typeof tokens | null = 'editor') => {
     const response = await handleEndpoints({
       config,
+      payloadInstanceCacheKey,
       request: new Request(`http://localhost/api${path}`, {
         method,
         headers: { ...(as ? { Authorization: `JWT ${tokens[as]}` } : {}), 'Content-Type': 'application/json' },

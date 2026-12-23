@@ -1,5 +1,6 @@
 import { commitTransaction, initTransaction, killTransaction } from 'payload'
 import type { PayloadHandler, CollectionSlug, PayloadRequest } from 'payload'
+import { foldersAreCollections } from '../folders.js'
 import type { MovePayload, ReorderPayload, CreatePayload, BuildSlugFn, FolderDocument } from '../types.js'
 import { trustedRead, userRead } from '../utils/readAccess.js'
 import { slugify } from '../utils/getFolderPath.js'
@@ -638,6 +639,9 @@ export function createStatusHandler(options: TreeEndpointOptions): PayloadHandle
         collection: body.collection as CollectionSlug,
         id: body.id,
         data: { _status: body.status },
+        // With localized fields, Payload 4 keeps a status per language. The tree shows
+        // and changes one status for the whole page, as on Payload 3.
+        ...(foldersAreCollections && (body.status === 'draft' ? { unpublishAllLocales: true } : { publishAllLocales: true })),
         ...userRead(req),
       })
 
