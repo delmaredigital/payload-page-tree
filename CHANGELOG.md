@@ -19,6 +19,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- **Redirects work on SQL databases**: `getRedirectMap()` and the `redirects` endpoint failed on Postgres and SQLite with “Cannot find field for path”, so old addresses did not redirect.
 - **New folders inside a limited folder**: Creating a folder in the tree beneath one that only allows certain collections (`folderType`) failed. The new folder now allows the same collections as its parent.
 - **A failed move no longer hides the item**: When a drag-and-drop move was refused, the page or folder disappeared from the tree until the page was reloaded. It now goes back to where it was.
 

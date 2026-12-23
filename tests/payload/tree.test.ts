@@ -5,7 +5,7 @@
  */
 import { getPayload, type CollectionConfig, type Payload, type SanitizedConfig } from 'payload'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { pageTreePlugin } from '../../src/index.js'
+import { getRedirectMap, pageTreePlugin } from '../../src/index.js'
 import { client, siteConfig } from './site.js'
 
 const onPayload4 = process.env.PAYLOAD_MAJOR === '4'
@@ -62,6 +62,21 @@ describe('page tree on a real Payload', () => {
     expect(await read('pages', page)).toMatchObject({ slug: 'legal/appeals' })
     expect((await api('POST', '/page-tree/move', { type: 'page', collection: 'pages', id: String(page), newParentId: services, newIndex: 0, updateSlugs: false })).status).toBe(200)
     expect(await read('pages', page)).toMatchObject({ folder: services, slug: 'legal/appeals' })
+  })
+
+  it('redirects every old address of a page, and only those', async () => {
+    const folder = await add('folder', 'Archive')
+    const page = await add('page', 'First', folder)
+    await add('page', 'Never moved', folder)
+    for (const segment of ['second', 'third']) {
+      expect((await api('POST', '/page-tree/edit-url', { type: 'page', collection: 'pages', id: String(page), segment, updateSlugs: true })).status).toBe(200)
+    }
+    const expected = [{ from: '/archive/second', to: '/archive/third' }, { from: '/archive/first', to: '/archive/third' }]
+    const ours = (all: { from: string }[]) => all.filter(({ from }) => from.startsWith('/archive/'))
+    expect(ours(await getRedirectMap(payload, 'pages'))).toEqual(expected)
+    const { status, body } = await api('GET', '/page-tree/redirects?collection=pages')
+    expect(status).toBe(200)
+    expect(ours(body.redirects)).toEqual(expected.map((entry) => expect.objectContaining(entry)))
   })
 
   it('duplicates, publishes, reorders and deletes', async () => {
