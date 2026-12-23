@@ -2,7 +2,7 @@ import type { Config, CollectionConfig, Field, TextField, NumberField, ArrayFiel
 import type { PageTreePluginConfig } from './types.js'
 import { createBuildSlugHook } from './hooks/buildSlugFromFolder.js'
 import { createCascadeSlugPreflightHook, createCascadeSlugUpdatesHook } from './hooks/cascadeSlugUpdates.js'
-import { configureFolders, FOLDER_FIELD, foldersAreCollections, withFolderField } from './folders.js'
+import { configureFolders, FOLDER_FIELD, foldersAreCollections, refuseAnotherPayload, withFolderField } from './folders.js'
 import { slugify } from './utils/getFolderPath.js'
 import {
   createMoveHandler,
@@ -171,6 +171,8 @@ export function pageTreePlugin(pluginOptions: PageTreePluginConfig = {}) {
 
       return folderCollection
     })
+
+    refuseAnotherPayload(config, validCollections)
 
     // Process each collection that should have folder-based slugs
     if (config.collections) {

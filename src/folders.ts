@@ -34,7 +34,11 @@ interface Payload3Folders {
   collectionOverrides?: ((args: { collection: FolderCollection }) => FolderCollection | Promise<FolderCollection>)[]
 }
 
-/** Payload 3's own default for its folder collection. */
+/**
+ * Who may use folders when the site sets no access of its own: people who can sign
+ * in to the admin panel. The same default as Payload 3.95 and later; before
+ * that, any signed-in user, of any collection, could read and change folders.
+ */
 const adminPanelUsers: Access = ({ req }) =>
   Boolean(req.user) && req.user?.collection === req.payload.config.admin.user
 
@@ -75,6 +79,57 @@ function newFolderCollection(slug: string): CollectionConfig {
   } as unknown as CollectionConfig
 }
 
+const MULTI_TENANT = '@payloadcms/plugin-multi-tenant'
+
+/**
+ * On Payload 4 the multi-tenant plugin only limits collections that exist when it
+ * runs. Listed before this plugin it leaves folders open to every tenant, though
+ * the site asked for the opposite. On Payload 3 it hooked into `config.folders`,
+ * where the order made no difference.
+ */
+function refuseTenantsWithoutFolders(config: Config, slug: string): void {
+  const plugins = (config.plugins || []) as { slug?: string; options?: { collections?: Record<string, unknown> } }[]
+  const tenants = plugins.find((plugin) => plugin.slug === MULTI_TENANT)
+  const alreadyRan = JSON.stringify(config.admin?.components?.providers ?? []).includes(MULTI_TENANT)
+  const exists = config.collections?.some((collection) => collection.slug === slug)
+  if (tenants?.options?.collections?.[slug] && alreadyRan && !exists) {
+    throw new Error(
+      `[payload-page-tree] On Payload 4, put multiTenantPlugin() after pageTreePlugin() in \`plugins\`. ` +
+      `In this order "${slug}" gets no tenant, and everyone could use the folders of every tenant.`
+    )
+  }
+}
+
+/**
+ * Stop a site whose Payload is not the one this plugin loaded, such as in an npm
+ * workspace where a Payload 3 app and a Payload 4 app share one copy of it. The
+ * folders are then set up for the wrong major: the site would start, with other
+ * columns and no usable folders. Payload asks for the database adapter before it
+ * connects, so nothing has been written yet.
+ */
+export function refuseAnotherPayload(config: Config, collections: string[]): void {
+  const db = config.db
+  if (!db?.init) return
+  config.db = {
+    ...db,
+    init: (args) => {
+      const site = args.payload.config
+      const { folders } = site as { folders?: { fieldName?: string } | false }
+      const field = (folders && folders.fieldName) || FOLDER_FIELD
+      const wrong = site.collections.find(({ slug, flattenedFields }) =>
+        collections.includes(slug) && !flattenedFields.some((other) => other.name === field))
+      if (wrong) {
+        throw new Error(
+          `[payload-page-tree] "${wrong.slug}" has no "${field}" field, because this plugin loaded another version of Payload ` +
+          `(${foldersAreCollections ? '4' : '3'}) than your site runs on. If several apps share one node_modules, ` +
+          'give each app its own copy of the plugin. Nothing was written to the database.'
+        )
+      }
+      return db.init(args)
+    },
+  }
+}
+
 /** Turn on folders and extend the folder collection with the plugin's fields and hooks. */
 export function configureFolders(config: Config, slug: string, extend: ExtendFolderCollection): void {
   if (!foldersAreCollections) {
@@ -97,6 +152,7 @@ export function configureFolders(config: Config, slug: string, extend: ExtendFol
   }
 
   const collections = config.collections || []
+  refuseTenantsWithoutFolders(config, slug)
   const own = collections.find((collection) => collection.slug === slug)
   const parent = (own as { folders?: { parentFieldName?: string } } | undefined)?.folders?.parentFieldName
   if (own && parent !== FOLDER_FIELD) {

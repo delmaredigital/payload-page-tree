@@ -69,6 +69,7 @@
   "devDependencies": {
     "@payloadcms/db-sqlite": "^3.90.0",
     "@payloadcms/next": "^3.90.0",
+    "@payloadcms/plugin-multi-tenant": "^3.90.0",
     "@payloadcms/ui": "^3.90.0",
     "@swc/cli": "^0.6.0",
     "@swc/core": "^1.15.18",

@@ -5,6 +5,7 @@
   "dependencies": {
     "@payloadcms/db-sqlite": "4.0.0-beta.15",
     "@payloadcms/next": "4.0.0-beta.15",
+    "@payloadcms/plugin-multi-tenant": "4.0.0-beta.15",
     "@payloadcms/ui": "4.0.0-beta.15",
     "graphql": "^16.8.1",
     "next": "^16.5.1",

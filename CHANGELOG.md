@@ -10,6 +10,10 @@ All notable changes to this project will be documented in this file.
   - Run `payload generate:importmap`: the Page Tree view loads from a new entry, `@delmaredigital/payload-page-tree/rsc/payload-4`.
   - Remove `folders` from the root of your Payload config. If it has `collectionOverrides`, move them to this plugin's `customizeFolderCollection`; the plugin refuses to start until you do, because Payload 4 would ignore them.
   - Collections you put in folders yourself with `folders: true`, outside this plugin's `collections`, need Payload 4's `createFolderField({ relationTo: 'payload-folders' })` instead.
+  - Folders are open only to people who can sign in to the admin panel, unless you set access in `customizeFolderCollection`. Payload 3 has the same default since 3.95; before that, any signed-in user could read and change folders, including those of other auth collections, such as customers.
+  - Publish and Unpublish in the tree change the page in every language, as on Payload 3. Payload 4 keeps a status per language for pages with localized fields.
+  - With `@payloadcms/plugin-multi-tenant`, list `multiTenantPlugin()` after `pageTreePlugin()`. In the other order Payload 4 leaves folders without a tenant, open to everyone, so the plugin refuses to start.
+  - In a workspace with a Payload 3 app and a Payload 4 app, each app needs its own copy of this plugin. With the wrong Payload loaded, the plugin stops the site before the database is touched.
   - Payload 4 refuses to move a folder into one of its own subfolders. Payload 3 moved the subfolder up instead.
   - Payload 4 requires Node 24.22.3 or later, Next.js 16.4.5 or later, and its own migration for SQL databases.
 
