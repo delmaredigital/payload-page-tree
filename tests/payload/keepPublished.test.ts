@@ -22,8 +22,10 @@ const articles: CollectionConfig = {
   versions: { drafts: true },
   access: {
     read: () => true,
-    // Readers may work on pages that are not live
-    update: ({ req }) => (req.user as Doc | null)?.role === 'editor' || { _status: { not_equals: 'published' } },
+    // Readers may work on pages that are not live, and on open ones, but never on closed ones
+    update: ({ req }) => (req.user as Doc | null)?.role === 'editor' || {
+      and: [{ section: { not_equals: 'closed' } }, { or: [{ _status: { not_equals: 'published' } }, { section: { equals: 'open' } }] }],
+    },
   },
   hooks: {
     beforeChange: [({ data, originalDoc }) => {
@@ -39,6 +41,7 @@ const articles: CollectionConfig = {
     { name: 'title', type: 'text', localized: true, required: true },
     { name: 'slug', type: 'text' },
     { name: 'intro', type: 'text' },
+    { name: 'section', type: 'text' },
     { name: 'tags', type: 'text', hasMany: true },
     { name: 'related', type: 'relationship', relationTo: 'articles', hasMany: true },
     { name: 'rows', type: 'array', fields: [{ name: 'label', type: 'text', localized: true }] },
@@ -264,14 +267,63 @@ describe('a page with a newer draft', () => {
     expect(await changes["edit the folder's address"].run({ id, folder, segment })).toMatchObject({ status: 200 })
     let { live, newest } = await look(id)
     expect(live).toMatchObject({ slug: `changed-${folder}/${segment}`, slugHistory: [{ slug }] })
-    expect(newest).toMatchObject({ slug: `changed-${folder}/other`, slugHistory: [{ slug: slug.replace(segment, 'other') }, { slug }] })
+    // The live page's new address too: it stops working once the draft is published
+    expect(newest).toMatchObject({ slug: `changed-${folder}/other`, slugHistory: [{ slug: `changed-${folder}/${segment}` }, { slug: slug.replace(segment, 'other') }, { slug }] })
 
     expect(await api('POST', '/page-tree/restore-slug', { id: String(id), collection: 'articles', slug })).toMatchObject({ status: 200 })
     ;({ live, newest } = await look(id))
     expect(live).toMatchObject({ slug, pageSegment: segment, slugHistory: [{ slug: `changed-${folder}/${segment}` }] })
-    expect(newest).toMatchObject({ slug, pageSegment: segment, slugHistory: [{ slug: `changed-${folder}/other` }, { slug: slug.replace(segment, 'other') }] })
+    expect(newest).toMatchObject({ slug, pageSegment: segment, slugHistory: [{ slug: `changed-${folder}/other` }, { slug: `changed-${folder}/${segment}` }, { slug: slug.replace(segment, 'other') }] })
     expect(live.slugHistory).toHaveLength(1)
-    expect(newest.slugHistory).toHaveLength(2)
+    expect(newest.slugHistory).toHaveLength(3)
+  })
+
+  it('redirects every address the live page had, after a draft with its own address is published', async () => {
+    const { id, folder, segment } = await page(newer, { draft: { pageSegment: 'other' } })
+    const slug = (await look(id)).live.slug
+    for (const name of ['again', 'last']) {
+      expect(await api('POST', '/page-tree/edit-url', { type: 'folder', id: String(folder), segment: `${name}-${folder}` })).toMatchObject({ status: 200 })
+    }
+    const redirects = async () => (await api('GET', '/page-tree/redirects?collection=articles')).body.redirects.filter(({ to }: Doc) => to.startsWith(`/last-${folder}/`)).map(({ from }: Doc) => from)
+    expect((await redirects()).sort()).toEqual([`/again-${folder}/${segment}`, `/${slug}`].sort())
+    // Regenerating changes no address, and lists none twice
+    const { slugHistory } = (await look(id)).newest
+    expect(await api('POST', `/page-tree/regenerate-slugs?folderId=${folder}`, {})).toMatchObject({ status: 200 })
+    expect((await look(id)).newest.slugHistory).toEqual(slugHistory)
+    expect(new Set(slugHistory.map((entry: Doc) => entry.slug)).size).toBe(slugHistory.length)
+    expect(await api('POST', '/page-tree/status', { id: String(id), collection: 'articles', status: 'published' })).toMatchObject({ status: 200 })
+    expect((await look(id)).live.slug).toBe(`last-${folder}/other`)
+    expect(await redirects()).toEqual(expect.arrayContaining([`/last-${folder}/${segment}`, `/again-${folder}/${segment}`, `/${slug}`]))
+  })
+
+  it('does not list an address as old when the draft already has it', async () => {
+    const { id, segment } = await page(newer)
+    const { slug } = (await look(id)).live
+    expect(await api('POST', '/page-tree/edit-url', { ...target(id), segment: 'renamed' })).toMatchObject({ status: 200 })
+    await payload.update({ overrideAccess: true, collection: 'articles' as never, id, draft: true, data: { pageSegment: segment } as never })
+    expect(await api('POST', '/page-tree/restore-slug', { id: String(id), collection: 'articles', slug })).toMatchObject({ status: 200 })
+    const { live, newest } = await look(id)
+    const renamed = slug.replace(segment, 'renamed')
+    expect([live.slug, live.slugHistory.map((entry: Doc) => entry.slug)]).toEqual([slug, [renamed]])
+    expect([newest.slug, newest.slugHistory.map((entry: Doc) => entry.slug)]).toEqual([slug, [renamed]])
+  })
+
+  it('keeps the page live when several versions are marked as the latest', async () => {
+    const { id } = await page(newer)
+    const before = await look(id)
+    // Payload leaves this behind when it saves two versions in the same millisecond
+    for (const { id: version, updatedAt } of (await versionsOf(id)).slice(0, 3)) {
+      await payload.db.updateVersion({ collection: 'articles' as never, id: version, versionData: { latest: true, updatedAt } as never })
+    }
+    expect(await changes.reorder.run({ id } as never)).toMatchObject({ status: 200 })
+    expect(await look(id)).toEqual({ live: { ...before.live, sortOrder: 7 }, newest: { ...before.newest, sortOrder: 7 } })
+  })
+
+  it.each(['all', '*'])('changes only the page when a request asks for every language (%s)', async (locale) => {
+    const { id } = await page(newer)
+    const before = await look(id)
+    expect(await api('POST', `/page-tree/reorder?locale=${locale}`, { type: 'page', collection: 'articles', items: [{ id: String(id), sortOrder: 7 }] })).toMatchObject({ status: 200 })
+    expect(await look(id)).toEqual({ live: { ...before.live, sortOrder: 7 }, newest: { ...before.newest, sortOrder: 7 } })
   })
 
   // Payload 4 has a status per language instead
@@ -311,7 +363,8 @@ describe('a page with a newer draft', () => {
     const slug = before.live.slug.replace(/[^/]+$/, 'again')
     const changed = { slug, pageSegment: 'again', slugHistory: expect.anything() }
     expect(await look(id, collection)).toEqual({ live: { ...before.live, ...changed }, newest: { ...before.newest, ...changed } })
-    expect(await versionsOf(id, collection)).toHaveLength(collection === 'notes' ? 1 : kept + 4)
+    // An autosaved draft is changed in place, so only the live page adds versions
+    expect(await versionsOf(id, collection)).toHaveLength(collection === 'notes' ? 1 : kept + 2)
     // An editor that is still open goes on saving on top of the draft
     await payload.update({ overrideAccess: true, collection: collection as never, id, draft: true, autosave: true, data: { intro: 'More' } as never })
     expect(await look(id, collection)).toMatchObject({ live: { intro: 'First', slug }, newest: { intro: 'More', slug } })
@@ -376,21 +429,43 @@ describe('a page with a newer draft', () => {
     })
   })
 
-  it('refuses people who may not change the live page', async () => {
-    const { id, folder } = await page(newer)
+  const refused = async (id: number, folder: number, oldSlug: string) => {
     const before = [await look(id), await versionsOf(id)]
     for (const [path, body] of [
       ['reorder', { type: 'page', collection: 'articles', items: [{ id: String(id), sortOrder: 7 }] }],
       ['rename', { ...target(id), name: 'New name' }],
       ['move', { ...target(id), newParentId: elsewhere, newIndex: 1, updateSlugs: true }],
       ['edit-url', { ...target(id), segment: 'renamed' }],
-      ['edit-url', { type: 'folder', id: String(folder), segment: 'renamed-folder' }],
+      ['edit-url', { type: 'folder', id: String(folder), segment: `renamed-${folder}` }],
+      ['restore-slug', { id: String(id), collection: 'articles', slug: oldSlug }],
+      [`regenerate-slugs?folderId=${folder}`, {}],
     ] as const) {
       expect([path, (await api('POST', `/page-tree/${path}`, body, 'reader')).status]).toEqual([path, 403])
     }
     expect([await look(id), await versionsOf(id)]).toEqual(before)
+    // Nothing is left open that would keep others waiting
+    expect(Object.keys((payload.db as Doc).sessions ?? {})).toEqual([])
+    expect(await changes.reorder.run({ id } as never)).toMatchObject({ status: 200 })
+  }
+
+  it('refuses people who may not change the live page', async () => {
+    const { id, folder } = await page(newer)
+    const { slug } = (await look(id)).live
+    await changes['edit the address'].run({ id } as never)
+    await refused(id, folder, slug)
     // A page that is not live is theirs to change
     const draft = await page('never published')
     expect((await api('POST', '/page-tree/edit-url', { ...target(draft.id), segment: 'renamed' }, 'reader')).status).toBe(200)
+  })
+
+  it('refuses people who may change the live page but not its draft, and keeps the draft', async () => {
+    const { id, folder } = await page('published')
+    const { slug } = (await look(id)).live
+    await payload.update({ overrideAccess: true, collection: 'articles' as never, id, data: { section: 'open', _status: 'published' } as never })
+    await changes['edit the address'].run({ id } as never)
+    expect((await api('POST', '/page-tree/rename', { ...target(id), name: 'Allowed' }, 'reader')).status).toBe(200)
+    await payload.update({ overrideAccess: true, collection: 'articles' as never, id, draft: true, data: { section: 'closed', intro: 'Secret' } as never })
+    await refused(id, folder, slug)
+    expect(await look(id)).toMatchObject({ live: { intro: 'First', section: 'open' }, newest: { intro: 'Secret', section: 'closed' } })
   })
 })

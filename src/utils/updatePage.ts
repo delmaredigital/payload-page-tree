@@ -1,5 +1,5 @@
-import { commitTransaction, deepCopyObjectSimple, initTransaction, killTransaction } from 'payload'
-import type { CollectionSlug, PayloadRequest, TypeWithID, TypeWithVersion } from 'payload'
+import { appendVersionToQueryKey, commitTransaction, deepCopyObjectSimple, Forbidden, initTransaction, killTransaction } from 'payload'
+import type { CollectionSlug, PayloadRequest, TypeWithID, TypeWithVersion, Where } from 'payload'
 
 type Data = Record<string, unknown>
 /** Payload keeps one status per page, or one per language. */
@@ -21,12 +21,15 @@ interface PageUpdate {
   access: { req?: PayloadRequest; overrideAccess: boolean }
 }
 
-/** Whether a page is live, in some language, while its newest version is a draft there. */
+/**
+ * Whether a page is live, in some language, while its newest version is a draft.
+ * With a status per language the draft may be in another language: it can also
+ * hold changes to fields that all languages share.
+ */
 function hasNewerDraft(live: Status, newest: Status): boolean {
-  if (live && newest && typeof live === 'object' && typeof newest === 'object') {
-    return Object.keys(live).some((locale) => live[locale] === 'published' && newest[locale] === 'draft')
-  }
-  return live === 'published' && newest === 'draft'
+  const has = (status: Status, value: string) =>
+    status && typeof status === 'object' ? Object.values(status).includes(value) : status === value
+  return has(live, 'published') && has(newest, 'draft')
 }
 
 /**
@@ -40,20 +43,28 @@ function hasNewerDraft(live: Status, newest: Status): boolean {
 export async function updatePage(req: PayloadRequest, { collection: slug, id, data, context, trash, access }: PageUpdate): Promise<void> {
   const { db } = req.payload
   const collection = slug as CollectionSlug
-  const save = async (base: 'live' | 'newest', draft = false) => {
-    await req.payload.update({
-      collection,
-      id,
-      data: typeof data === 'function' ? await data(base) : data,
-      ...(draft ? { draft } : {}),
-      ...(context ? { context } : {}),
-      ...(trash ? { trash } : {}),
-      ...access,
-    })
+  const config = req.payload.collections[slug]?.config
+  const save = async (base: 'live' | 'newest', { draft = false, autosave = false, liveSlug }: { draft?: boolean; autosave?: boolean; liveSlug?: unknown } = {}) => {
+    const { locale } = req
+    try {
+      await req.payload.update({
+        collection,
+        id,
+        data: typeof data === 'function' ? await data(base) : data,
+        ...(draft ? { draft, autosave } : {}),
+        // Always set: Payload keeps the context of one update for the next one on the same request
+        context: { ...context, livePage: { id, slug: liveSlug } },
+        ...(trash ? { trash } : {}),
+        // Saving "all" languages would also set the status of all of them.
+        ...(locale === 'all' && req.payload.config.localization ? { locale: req.payload.config.localization.defaultLocale } : {}),
+        ...access,
+      })
+    } finally {
+      req.locale = locale
+    }
   }
 
-  const versions = req.payload.collections[slug]?.config.versions
-  if (!versions || !versions.drafts) return save('live')
+  if (!config?.versions || !config.versions.drafts) return save('live')
 
   const ownsTransaction = await initTransaction(req)
   // Without transaction support Payload can leave an empty ID behind.
@@ -61,39 +72,69 @@ export async function updatePage(req: PayloadRequest, { collection: slug, id, da
   const inTransaction = Boolean(req.transactionID)
 
   // Below, the versions are read and marked directly, as Payload itself does. Access is checked by both saves.
-  const findVersions = async (field: 'id' | 'latest', value: unknown) => {
+  const findVersions = async (...where: Where[]) => {
     const { docs } = await db.findVersions<Version['version']>({
       collection,
       limit: 0,
       pagination: false,
       req,
       sort: '-updatedAt',
-      where: { and: [{ parent: { equals: id } }, { [field]: { equals: value } }] },
+      where: { and: [{ parent: { equals: id } }, ...where] },
     })
     return docs as Version[]
   }
-  /** Payload marks one version as the latest, or two when it saved both in the same moment. */
-  const findLatest = () => findVersions('latest', true)
-  const changeVersion = async (version: Version, change: Partial<Version>) => {
-    // Whole versions only: the database adapters do not support partial ones. They also change what they are given.
-    const { id: versionID, ...versionData } = deepCopyObjectSimple({ ...version, ...change })
-    await db.updateVersion({ collection, id: versionID, req, versionData })
-  }
+  /** Payload marks one version as the latest, or more when it saved them in the same moment. */
+  const findLatest = () => findVersions({ latest: { equals: true } })
+  /** Writes only these columns, so that text an editor saves at the same time is never overwritten. */
+  const mark = (version: Version, latest: boolean, updatedAt = version.updatedAt) =>
+    db.updateVersion({ collection, id: version.id, req, versionData: { latest, updatedAt } as TypeWithVersion<Data & TypeWithID> })
+  const findLive = () => db.findOne<Version['version'] & TypeWithID>({ collection, req, where: { id: { equals: id } } })
 
   try {
-    const live = await db.findOne<Version['version'] & TypeWithID>({ collection, req, where: { id: { equals: id } } })
-    const [draft] = await findLatest()
+    const asked = Date.now()
+    // Changes to one page take turns: a second one waits here until the first is
+    // saved. Without a transaction there is nothing to hold the page with.
+    if (inTransaction && config.timestamps !== false) {
+      await db.updateOne({ collection, id, data: { updatedAt: new Date().toISOString() }, req })
+      // The same page again, whole. On Postgres this also keeps editors from adding a version until
+      // we are done, which the write above does not. It has to be whole: a write that names one
+      // array or block field empties the ones it leaves out.
+      const held = await findLive()
+      if (held) await db.updateOne({ collection, id, data: held, req })
+    }
+    const live = await findLive()
+    let [draft] = await findLatest()
+    // The new versions get the time of this request, not the time they were saved. What an
+    // editor saved while waiting for us is then newer, and stays the newest version.
+    let time = Math.max(asked, draft ? new Date(draft.updatedAt).getTime() + 1 : 0)
+    const dateNewVersions = async () => {
+      // Without a transaction they could be an editor's
+      if (!inTransaction) return
+      // Payload saves two at once when it keeps the other languages in a hidden draft
+      const added = await findVersions({ updatedAt: { greater_than_equal: new Date(time).toISOString() } })
+      for (const version of added.reverse()) await mark(version, Boolean(version.latest), new Date(time++).toISOString())
+    }
 
     if (!draft || !hasNewerDraft(live?._status, draft.version._status)) {
       await save('newest')
+      await dateNewVersions()
     } else {
+      // Where the rules do not allow the draft, Payload would save a copy of the live page over it.
+      const allowed = access.overrideAccess || (await config.access.update({ id, data: typeof data === 'function' ? {} : data, req }))
+      if (!allowed || (typeof allowed === 'object' && !(await findVersions({ id: { equals: draft.id } }, appendVersionToQueryKey(allowed))).length)) {
+        throw new Forbidden(req.t)
+      }
+
       const unmarkLatest = async () => {
-        for (const version of await findLatest()) await changeVersion(version, { latest: false })
+        const versions = await findLatest()
+        for (const version of versions) await mark(version, false)
+        return versions
       }
       /** Make the draft the newest version again, after the live page was saved or could not be. */
-      const putBack = async (updatedAt = draft.updatedAt) => {
+      const putBack = async (updatedAt?: string) => {
         await unmarkLatest()
-        if ((await findVersions('id', draft.id)).length) return changeVersion(draft, { latest: true, updatedAt })
+        const [kept] = await findVersions({ id: { equals: draft.id } })
+        if (kept) return mark(kept, true, updatedAt)
         // Saving the live page removed the draft, because `maxPerDoc` allows no more versions.
         await db.createVersion({
           autosave: Boolean(draft.autosave),
@@ -101,24 +142,30 @@ export async function updatePage(req: PayloadRequest, { collection: slug, id, da
           createdAt: draft.createdAt,
           parent: draft.parent,
           req,
-          updatedAt,
+          updatedAt: updatedAt ?? draft.updatedAt,
           versionData: deepCopyObjectSimple(draft.version),
         })
       }
 
       // While no version is marked as the latest, Payload builds the update on the live page.
-      await unmarkLatest()
+      const [newest = draft] = await unmarkLatest()
+      // From here a transaction holds the draft. Take what an editor may have saved in it just before.
+      ;[draft = newest] = await findVersions({ id: { equals: newest.id } })
       try {
         await save('live')
-        await putBack()
-        await save('newest', true)
+        await dateNewVersions()
+        // An autosaved draft is saved in place, as the editor does. Payload looks for it by date.
+        const autosave = Boolean(draft.autosave)
+        await putBack(autosave ? new Date(inTransaction ? time++ : Date.now() + 1).toISOString() : undefined)
+        await save('newest', { draft: true, autosave, liveSlug: (await findLive())?.slug })
+        await dateNewVersions()
       } catch (error) {
         // A transaction undoes everything. Without one, a saved live page stays as it is,
         // published, and the draft is given the later date so that it is still the newest.
         if (!inTransaction) {
           const [newest] = await findLatest()
           const now = new Date().toISOString()
-          if (newest && hasNewerDraft(live?._status, newest.version._status)) await changeVersion(newest, { updatedAt: now })
+          if (newest && hasNewerDraft(live?._status, newest.version._status)) await mark(newest, true, now)
           else await putBack(newest ? now : undefined)
         }
         throw error
@@ -128,7 +175,11 @@ export async function updatePage(req: PayloadRequest, { collection: slug, id, da
       const { snapshot, version: { _status } } = draft
       if (snapshot || typeof _status === 'object') {
         const [saved] = await findLatest()
-        if (saved) await changeVersion(saved, { ...(snapshot ? { snapshot } : {}), version: { ...saved.version, _status } })
+        if (saved) {
+          // A whole version: the database adapters cannot write part of a localized one. They also change what they are given.
+          const { id: versionID, ...versionData } = deepCopyObjectSimple({ ...saved, ...(snapshot ? { snapshot } : {}), version: { ...saved.version, _status } })
+          await db.updateVersion({ collection, id: versionID, req, versionData })
+        }
       }
     }
     if (ownsTransaction) await commitTransaction(req)

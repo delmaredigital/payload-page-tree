@@ -5,11 +5,12 @@ import { pageTreePlugin, type PageTreePluginConfig } from '../../src/index.js'
 export type Role = 'editor' | 'reader'
 
 /** A small site with the plugin on it. */
-export async function siteConfig({ db, plugin = {}, collections = [], localization, plugins = (tree) => [tree] }: {
+export async function siteConfig({ db, plugin = {}, collections = [], localization, experimental, plugins = (tree) => [tree] }: {
   db?: Config['db']
   plugin?: PageTreePluginConfig
   collections?: CollectionConfig[]
   localization?: Config['localization']
+  experimental?: Config['experimental']
   /** The site's plugins, around this one. */
   plugins?: (tree: Plugin) => Plugin[]
 } = {}): Promise<SanitizedConfig> {
@@ -20,6 +21,7 @@ export async function siteConfig({ db, plugin = {}, collections = [], localizati
     db: db ?? (await testDatabase()),
     admin: { user: 'users' },
     ...(localization ? { localization } : {}),
+    ...(experimental ? { experimental } : {}),
     collections: [
       { slug: 'users', auth: true, fields: [{ name: 'role', type: 'text', saveToJWT: true }] },
       { slug: 'members', auth: true, fields: [] },

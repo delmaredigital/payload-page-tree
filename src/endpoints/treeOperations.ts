@@ -716,13 +716,13 @@ export function createRenameHandler(options: TreeEndpointOptions): PayloadHandle
 }
 
 function regenerateSlug(req: PayloadRequest, collection: string, id: string | number) {
-  return updatePage(req, {
+  return updateReadableTarget(() => updatePage(req, {
     collection,
     id,
     data: {}, // The empty update runs the beforeChange hook, which builds the slug
     context: { updateSlugs: true, slugChangeReason: 'regenerate' },
     access: userRead(req),
-  })
+  }))
 }
 
 /**
@@ -793,7 +793,7 @@ export function createRegenerateSlugsHandler(options: TreeEndpointOptions): Payl
       console.error('[payload-page-tree] Regenerate slugs error:', error)
       return Response.json(
         { error: error instanceof Error ? error.message : 'Regenerate slugs failed' },
-        { status: 500 },
+        { status: operationErrorStatus(error) },
       )
     }
   }
@@ -981,7 +981,7 @@ export function createRestoreSlugHandler(options: TreeEndpointOptions): PayloadH
       }
 
       // Update the page with restored slug
-      await updatePage(req, {
+      await updateReadableTarget(() => updatePage(req, {
         collection,
         id,
         data: async (base) => {
@@ -1000,7 +1000,7 @@ export function createRestoreSlugHandler(options: TreeEndpointOptions): PayloadH
         // Don't trigger the buildSlug hook - we're setting the slug directly
         context: { skipSlugGeneration: true },
         access: userRead(req),
-      })
+      }))
 
       return Response.json({
         success: true,
@@ -1010,7 +1010,7 @@ export function createRestoreSlugHandler(options: TreeEndpointOptions): PayloadH
       console.error('[payload-page-tree] Restore slug error:', error)
       return Response.json(
         { error: error instanceof Error ? error.message : 'Failed to restore slug' },
-        { status: 500 },
+        { status: operationErrorStatus(error) },
       )
     }
   }
