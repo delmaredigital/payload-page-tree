@@ -1,8 +1,9 @@
 import { commitTransaction, initTransaction, killTransaction } from 'payload'
 import type { PayloadHandler, CollectionSlug, PayloadRequest } from 'payload'
-import type { MovePayload, ReorderPayload, CreatePayload, BuildSlugFn } from '../types.js'
+import type { MovePayload, ReorderPayload, CreatePayload, BuildSlugFn, SlugHistoryEntry } from '../types.js'
 import { trustedRead, userRead } from '../utils/readAccess.js'
 import { slugify } from '../utils/getFolderPath.js'
+import { updatePage } from '../utils/updatePage.js'
 import {
   findAvailableSegment,
   isSegmentAvailable,
@@ -92,21 +93,9 @@ async function requireReadableOr404(req: PayloadRequest, collection: string, id:
  * Update a target that already passed READ. A filtered UPDATE reports 404 for
  * a document the user can read but not update, so map that to 403.
  */
-async function updateReadableTarget(
-  req: PayloadRequest,
-  collection: string,
-  id: string,
-  data: Record<string, unknown>,
-  context?: { updateSlugs: boolean; slugChangeReason: 'move' },
-) {
+async function updateReadableTarget(update: () => Promise<unknown>) {
   try {
-    await req.payload.update({
-      collection: collection as CollectionSlug,
-      id,
-      data,
-      ...(context ? { context } : {}),
-      ...userRead(req),
-    })
+    await update()
   } catch (error) {
     if (operationErrorStatus(error) === 404) {
       throw Object.assign(new Error('Update denied'), { status: 403 })
@@ -151,17 +140,23 @@ export function createMoveHandler(options: TreeEndpointOptions): PayloadHandler 
         // Move folder - pass updateSlugs context to trigger cascade if requested
         await requireReadableTarget(req, folderSlug, id)
         await requireReadableDestination()
-        await updateReadableTarget(req, folderSlug, id, {
-          folder: newParentId || null,
-          sortOrder: newIndex,
-        }, { updateSlugs, slugChangeReason: 'move' })
+        await updateReadableTarget(() => req.payload.update({
+          collection: folderSlug as CollectionSlug,
+          id,
+          data: { folder: newParentId || null, sortOrder: newIndex },
+          context: { updateSlugs, slugChangeReason: 'move' },
+          ...userRead(req),
+        }))
       } else {
         const collection = await resolveReadablePageCollection(req, collections, id, targetCollection)
         await requireReadableDestination()
-        await updateReadableTarget(req, collection, id, {
-          folder: newParentId || null,
-          sortOrder: newIndex,
-        }, { updateSlugs, slugChangeReason: 'move' })
+        await updateReadableTarget(() => updatePage(req, {
+          collection,
+          id,
+          data: { folder: newParentId || null, sortOrder: newIndex },
+          context: { updateSlugs, slugChangeReason: 'move' },
+          access: userRead(req),
+        }))
       }
 
       return Response.json({ success: true })
@@ -215,7 +210,12 @@ export function createReorderHandler(options: TreeEndpointOptions): PayloadHandl
           targets.push({ ...item, collection })
         }
         for (const target of targets) {
-          await updateReadableTarget(req, target.collection, target.id, { sortOrder: target.sortOrder })
+          await updateReadableTarget(() => updatePage(req, {
+            collection: target.collection,
+            id: target.id,
+            data: { sortOrder: target.sortOrder },
+            access: userRead(req),
+          }))
         }
       }
 
@@ -680,7 +680,12 @@ export function createRenameHandler(options: TreeEndpointOptions): PayloadHandle
 
       if (type === 'folder') {
         await requireReadableTarget(req, folderSlug, id)
-        await updateReadableTarget(req, folderSlug, id, { name })
+        await updateReadableTarget(() => req.payload.update({
+          collection: folderSlug as CollectionSlug,
+          id,
+          data: { name },
+          ...userRead(req),
+        }))
       } else if (collection) {
         if (!collections.includes(collection)) {
           return Response.json(
@@ -689,7 +694,7 @@ export function createRenameHandler(options: TreeEndpointOptions): PayloadHandle
           )
         }
         await requireReadableTarget(req, collection, id)
-        await updateReadableTarget(req, collection, id, { title: name })
+        await updateReadableTarget(() => updatePage(req, { collection, id, data: { title: name }, access: userRead(req) }))
       } else {
         return Response.json(
           { error: 'Collection is required for page type' },
@@ -706,6 +711,16 @@ export function createRenameHandler(options: TreeEndpointOptions): PayloadHandle
       )
     }
   }
+}
+
+function regenerateSlug(req: PayloadRequest, collection: string, id: string | number) {
+  return updatePage(req, {
+    collection,
+    id,
+    data: {}, // The empty update runs the beforeChange hook, which builds the slug
+    context: { updateSlugs: true, slugChangeReason: 'regenerate' },
+    access: userRead(req),
+  })
 }
 
 /**
@@ -746,13 +761,7 @@ export function createRegenerateSlugsHandler(options: TreeEndpointOptions): Payl
           })
 
           for (const page of pages) {
-            await req.payload.update({
-              collection: collectionSlug as CollectionSlug,
-              id: page.id,
-              data: {}, // Empty update triggers beforeChange hook
-              context: { updateSlugs: true, slugChangeReason: 'regenerate' },
-              ...userRead(req),
-            })
+            await regenerateSlug(req, collectionSlug, page.id)
             updatedCount++
           }
         }
@@ -767,13 +776,7 @@ export function createRegenerateSlugsHandler(options: TreeEndpointOptions): Payl
           })
 
           for (const page of pages) {
-            await req.payload.update({
-              collection: collectionSlug as CollectionSlug,
-              id: page.id,
-              data: {},
-              context: { updateSlugs: true, slugChangeReason: 'regenerate' },
-              ...userRead(req),
-            })
+            await regenerateSlug(req, collectionSlug, page.id)
             updatedCount++
           }
         }
@@ -959,53 +962,42 @@ export function createRestoreSlugHandler(options: TreeEndpointOptions): PayloadH
         )
       }
 
-      // Get the current page
-      const page = await req.payload.findByID({
-        collection: collection as CollectionSlug,
-        id,
-        ...userRead(req),
-      })
-
-      const pageDoc = page as unknown as {
-        slug: string
-        slugHistory?: Array<{ slug: string; changedAt: string; reason?: string }>
-      }
+      const readPage = async (draft: boolean) =>
+        (await req.payload.findByID({
+          collection: collection as CollectionSlug,
+          id,
+          draft,
+          ...userRead(req),
+        })) as unknown as { slug: string; slugHistory?: SlugHistoryEntry[] }
 
       // Check if the target slug is in the history
-      const historyEntry = pageDoc.slugHistory?.find((h) => h.slug === targetSlug)
-      if (!historyEntry) {
+      if (!(await readPage(false)).slugHistory?.some((h) => h.slug === targetSlug)) {
         return Response.json(
           { error: 'Target slug not found in history' },
           { status: 400 },
         )
       }
 
-      // Extract the pageSegment from the target slug (last segment)
-      const segments = targetSlug.split('/')
-      const newPageSegment = segments[segments.length - 1]
-
-      // Build new history: remove the target entry, add current slug
-      const newHistory = [
-        {
-          slug: pageDoc.slug,
-          changedAt: new Date().toISOString(),
-          reason: 'restore' as const,
-        },
-        ...(pageDoc.slugHistory || []).filter((h) => h.slug !== targetSlug),
-      ].slice(0, 20)
-
       // Update the page with restored slug
-      await req.payload.update({
-        collection: collection as CollectionSlug,
+      await updatePage(req, {
+        collection,
         id,
-        data: {
-          slug: targetSlug,
-          [pageSegmentFieldName]: newPageSegment,
-          slugHistory: newHistory,
+        data: async (base) => {
+          const { slug, slugHistory = [] } = await readPage(base === 'newest')
+          return {
+            slug: targetSlug,
+            // The pageSegment is the last segment of the slug
+            [pageSegmentFieldName]: targetSlug.split('/').pop(),
+            // Remove the target entry, add the current slug
+            slugHistory: [
+              ...(slug === targetSlug ? [] : [{ slug, changedAt: new Date().toISOString(), reason: 'restore' as const }]),
+              ...slugHistory.filter((h) => h.slug !== targetSlug),
+            ].slice(0, 20),
+          }
         },
         // Don't trigger the buildSlug hook - we're setting the slug directly
         context: { skipSlugGeneration: true },
-        ...userRead(req),
+        access: userRead(req),
       })
 
       return Response.json({
@@ -1110,12 +1102,12 @@ export function createEditUrlHandler(options: TreeEndpointOptions): PayloadHandl
           ...userRead(req),
         })
       } else {
-        await req.payload.update({
-          collection: collection as CollectionSlug,
+        await updatePage(req, {
+          collection: sourceCollection,
           id,
           data: { [pageSegmentFieldName]: slugifiedSegment },
           context: { updateSlugs: true, slugChangeReason: 'edit-url' },
-          ...userRead(req),
+          access: userRead(req),
         })
       }
 

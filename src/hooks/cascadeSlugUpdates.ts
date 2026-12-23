@@ -1,6 +1,7 @@
 import { APIError } from 'payload'
 import type { CollectionAfterChangeHook, CollectionBeforeChangeHook, CollectionSlug, PayloadRequest } from 'payload'
 import { cascadeAccess, trustedRead, userRead } from '../utils/readAccess.js'
+import { updatePage } from '../utils/updatePage.js'
 import type { FolderDocument } from '../types.js'
 
 interface CascadeOptions {
@@ -95,7 +96,7 @@ export function createCascadeSlugUpdatesHook(
     await preflightPages(targets, req)
     for (const target of targets) {
       // Keep the original request so failures roll back the folder transaction.
-      await req.payload.update({
+      await updatePage(req, {
         ...target,
         ...trashOptions(req, target.collection),
         data: {}, // Empty update triggers beforeChange hook
@@ -104,7 +105,7 @@ export function createCascadeSlugUpdatesHook(
           updateSlugs: true,
           slugChangeReason: context?.slugChangeReason || (parentChanged ? 'move' : 'edit-url'),
         },
-        ...cascadeAccess(req),
+        access: cascadeAccess(req),
       })
     }
 
