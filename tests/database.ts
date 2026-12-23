@@ -1,6 +1,6 @@
 /**
- * A new, empty database for one test site: SQLite in memory, or Postgres when
- * `POSTGRES_URL` is set (`pnpm test:postgres`, which starts its own server).
+ * A new, empty database for one test site: SQLite in memory, or a real server when
+ * `POSTGRES_URL` or `MONGODB_URL` is set (`pnpm test:postgres` and `pnpm test:mongodb`, which start their own).
  */
 
 import { randomUUID } from 'node:crypto'
@@ -10,10 +10,23 @@ import type { Config } from 'payload'
 // Payload creates tables once per process. Several sites here share one, each with its own database.
 process.env.PAYLOAD_FORCE_DRIZZLE_PUSH = 'true'
 
+/** SQLite runs without transactions here, and so does MongoDB when it is not a replica set. */
+export const hasTransactions = Boolean(process.env.POSTGRES_URL || process.env.MONGODB_URL?.includes('replicaSet='))
+export const databaseName = process.env.POSTGRES_URL ? 'Postgres' : process.env.MONGODB_URL ? 'MongoDB' : 'SQLite'
+
 export async function testDatabase(): Promise<Config['db']> {
+  const name = `test_${randomUUID().replaceAll('-', '')}`
+  const mongo = process.env.MONGODB_URL
+  if (mongo) {
+    const { mongooseAdapter } = await import('@payloadcms/db-mongodb')
+    const url = new URL(mongo)
+    url.pathname = `/${name}`
+    // Without `ensureIndexes` the collections are still being made when a test starts, which a transaction does not wait for.
+    return mongooseAdapter({ url: url.toString(), ensureIndexes: true })
+  }
   const server = process.env.POSTGRES_URL
   if (!server) return sqliteAdapter({ client: { url: ':memory:' } })
   const { postgresAdapter } = await import('@payloadcms/db-postgres')
   // The adapter creates the database.
-  return postgresAdapter({ pool: { connectionString: `${server}/test_${randomUUID().replaceAll('-', '')}` } })
+  return postgresAdapter({ pool: { connectionString: `${server}/${name}` } })
 }

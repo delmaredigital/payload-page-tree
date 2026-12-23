@@ -3,7 +3,7 @@ import { treeFixture } from '../helpers/treeFixture.js'
 
 afterEach(() => vi.restoreAllMocks())
 
-it.each([['40P01', 503], ['40001', 503], ['SQLITE_BUSY', 503], ['SQLITE_BUSY_SNAPSHOT', 503], ['23505', 500]])('answers a database error %s with %s', async (code, status) => {
+it.each([['40P01', 503], ['40001', 503], ['SQLITE_BUSY', 503], ['SQLITE_BUSY_SNAPSHOT', 503], [112, 503], [251, 503], ['23505', 500], [11000, 500]])('answers a database error %s with %s', async (code, status) => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
   const f = treeFixture()
   // As Drizzle reports it: the query in the message, the reason in the cause

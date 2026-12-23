@@ -4,9 +4,8 @@
  */
 import { getPayload, type CollectionConfig, type Payload } from 'payload'
 import { beforeAll, describe, expect, it } from 'vitest'
+import { hasTransactions as transactions } from '../database.js'
 import { client, siteConfig } from './site.js'
-
-const transactions = Boolean(process.env.POSTGRES_URL)
 
 type Doc = Record<string, any>
 type State = 'never published' | 'published' | 'published with a newer draft' | 'unpublished again'
@@ -264,7 +263,10 @@ describe('a page with a newer draft', () => {
     expect(live.version).toMatchObject({ title: livePage.title, sortOrder: 7 })
     expect(isLive(live.version)).toBe(true)
     expect(draft.version).toMatchObject({ title: newest.title, sortOrder: 7, _status: newest._status })
-    expect(rest).toEqual(before.map((version) => ({ ...version, latest: version.latest === null ? null : false })))
+    // The databases differ in how they say that a version is not the latest: null, false or nothing
+    const without = ({ latest: _, ...version }: Doc) => version
+    expect(rest.map(without)).toEqual(before.map(without))
+    expect(rest.filter(({ latest }) => latest)).toEqual([])
   })
 
   it('gives a draft with its own address its own new address', async () => {
@@ -379,7 +381,7 @@ describe('a page with a newer draft', () => {
   it('changes nothing when the live page cannot be saved', async () => {
     const { id } = await page(newer)
     const before = [await look(id), await versionsOf(id)]
-    failOn = (doc) => Number(doc.id) === id && doc._status === 'published'
+    failOn = (doc) => String(doc.id) === String(id) && doc._status === 'published'
     const edited = await api('POST', '/page-tree/edit-url', { ...target(id), segment: 'renamed' }).finally(() => { failOn = undefined })
     expect(edited).toMatchObject({ status: 500, body: { error: 'The site refused this save' } })
     expect([await look(id), await versionsOf(id)]).toEqual(before)
@@ -389,7 +391,7 @@ describe('a page with a newer draft', () => {
     const { id, segment } = await page(newer)
     const before = await look(id)
     const history = await versionsOf(id)
-    failOn = (doc) => Number(doc.id) === id && doc._status === 'draft'
+    failOn = (doc) => String(doc.id) === String(id) && doc._status === 'draft'
     const edited = await api('POST', '/page-tree/edit-url', { ...target(id), segment: 'renamed' }).finally(() => { failOn = undefined })
     expect(edited).toMatchObject({ status: 500, body: { error: 'The site refused this save' } })
     const slug = before.live.slug.replace(segment, 'renamed')
@@ -397,7 +399,7 @@ describe('a page with a newer draft', () => {
     if (transactions) {
       expect([await look(id), await versionsOf(id)]).toEqual([before, history])
     } else {
-      // SQLite runs without transactions here: the live page has its new address, the draft is untouched
+      // Without transactions: the live page has its new address, the draft is untouched
       expect(await look(id)).toEqual({ live: { ...before.live, ...changed }, newest: before.newest })
       expect(isLive((await versionsOf(id))[0].version)).toBe(false)
     }
@@ -423,7 +425,7 @@ describe('a page with a newer draft', () => {
     const first = await page(newer)
     const second = await page(newer, { parent: first.folder })
     const before = [await look(first.id), await look(second.id)]
-    failOn = (doc) => Number(doc.id) === second.id && doc._status === 'draft'
+    failOn = (doc) => String(doc.id) === String(second.id) && doc._status === 'draft'
     const edited = await changes["edit the folder's address"].run(first).finally(() => { failOn = undefined })
     expect(edited.status).toBe(500)
     const after = [await look(first.id), await look(second.id)]

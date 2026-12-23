@@ -1,9 +1,11 @@
 /**
  * Two people, or two quick drags, change one page at the same time. Only a real
- * database server does two things at once, so this runs on Postgres.
+ * database server does two things at once, so this runs on Postgres, where the
+ * changes take turns, and on MongoDB, which refuses one of them.
  */
 import { getPayload, type Payload } from 'payload'
 import { beforeAll, describe, expect, it } from 'vitest'
+import { databaseName, hasTransactions } from '../database.js'
 import { client, siteConfig } from './site.js'
 
 type Doc = Record<string, any>
@@ -12,7 +14,9 @@ let payload: Payload
 let api: Awaited<ReturnType<typeof client>>
 let whileSaving: ((doc: Doc) => Promise<unknown> | undefined) | undefined
 
-describe.runIf(process.env.POSTGRES_URL)('changes at the same time', () => {
+const mongo = databaseName === 'MongoDB'
+
+describe.runIf(hasTransactions)('changes at the same time', () => {
   beforeAll(async () => {
     const config = await siteConfig({
       plugin: { collections: ['newsStories', 'quotes'] },
@@ -50,7 +54,30 @@ describe.runIf(process.env.POSTGRES_URL)('changes at the same time', () => {
   const reorder = (id: number, sortOrder: number) => api('POST', '/page-tree/reorder', { type: 'page', collection: 'newsStories', items: [{ id: String(id), sortOrder }] })
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-  it.each(['by hand', 'automatically'] as const)('keeps the page live and the draft a draft, saved %s, when two changes overlap', async (saved) => {
+  it.runIf(mongo).each(['by hand', 'automatically'] as const)('asks to try again, and changes nothing, when MongoDB refuses one of two changes to a page with a draft saved %s', async (saved) => {
+    let refused = 0
+    for (let gap = 0; gap < 30; gap += 2) {
+      const id = await add(saved)
+      const first = reorder(id, 1)
+      await wait(gap)
+      const results = await Promise.all([first, api('POST', '/page-tree/rename', { type: 'page', collection: 'newsStories', id: String(id), name: 'New name' })])
+      for (const { status, body } of results) {
+        if (status === 200) continue
+        refused++
+        expect([status, body.error]).toEqual([503, 'Someone else changed the same pages at that moment. Please try again.'])
+      }
+      const [reordered, renamed] = results.map(({ status }) => status === 200)
+      expect(reordered || renamed).toBe(true)
+      const { live, newest } = await look(id)
+      expect(live).toMatchObject({ _status: 'published', body: 'Live', rows: ['Live'] })
+      expect(newest).toMatchObject({ _status: 'draft', body: 'Draft', rows: ['Draft'] })
+      expect([live.sortOrder === 1, newest.sortOrder === 1]).toEqual([reordered, reordered])
+      expect(await payload.findByID({ overrideAccess: true, collection: stories, id, draft: true })).toMatchObject({ title: renamed ? 'New name' : 'Story' })
+    }
+    expect(refused).toBeGreaterThan(0)
+  }, 60_000)
+
+  it.skipIf(mongo).each(['by hand', 'automatically'] as const)('keeps the page live and the draft a draft, saved %s, when two changes overlap', async (saved) => {
     for (const gap of [0, 0, 0, 3, 6, 10, 15, 20, 30]) {
       const id = await add(saved)
       const first = reorder(id, 1)
@@ -66,7 +93,7 @@ describe.runIf(process.env.POSTGRES_URL)('changes at the same time', () => {
     }
   }, 60_000)
 
-  it('keeps what an editor types while the tree changes the page', async () => {
+  it.skipIf(mongo)('keeps what an editor types while the tree changes the page', async () => {
     for (let gap = 0; gap < 40; gap += 2) {
       const id = await add('automatically')
       const change = reorder(id, 1)
@@ -78,7 +105,7 @@ describe.runIf(process.env.POSTGRES_URL)('changes at the same time', () => {
     }
   }, 60_000)
 
-  it('keeps the page live, and the text in the history, when an editor makes the first autosave of a draft', async () => {
+  it.skipIf(mongo)('keeps the page live, and the text in the history, when an editor makes the first autosave of a draft', async () => {
     for (let gap = 0; gap < 40; gap += 2) {
       const id = await add('by hand')
       const change = reorder(id, 1)
@@ -101,7 +128,7 @@ describe.runIf(process.env.POSTGRES_URL)('changes at the same time', () => {
     }
   })
 
-  it.each(['live', 'draft'])('keeps what an editor saves while the tree saves the %s page', async (saving) => {
+  it.skipIf(mongo).each(['live', 'draft'])('keeps what an editor saves while the tree saves the %s page', async (saving) => {
     const id = await add('automatically')
     let typed: Promise<unknown> | undefined
     whileSaving = async (doc) => {

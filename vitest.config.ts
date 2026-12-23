@@ -5,7 +5,7 @@ import { defineConfig } from 'vitest/config'
 const compat = (name: string) => fileURLToPath(new URL(`./compat/payload-4/node_modules/${name}`, import.meta.url))
 const alias =
   process.env.PAYLOAD_MAJOR === '4'
-    ? ['payload', '@payloadcms/db-sqlite', '@payloadcms/db-postgres', '@payloadcms/plugin-multi-tenant'].map((name) => ({ find: new RegExp(`^${name}$`), replacement: compat(name) }))
+    ? ['payload', '@payloadcms/db-sqlite', '@payloadcms/db-postgres', '@payloadcms/db-mongodb', '@payloadcms/plugin-multi-tenant'].map((name) => ({ find: new RegExp(`^${name}$`), replacement: compat(name) }))
     : []
 
 export default defineConfig({

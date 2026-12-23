@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { sqliteAdapter } from '@payloadcms/db-sqlite'
 import { getPayload, type Payload } from 'payload'
 import { beforeAll, describe, expect, it } from 'vitest'
+import { databaseName } from '../database.js'
 import { client, siteConfig } from './site.js'
 
 type Doc = Record<string, any>
@@ -15,7 +16,7 @@ const root = process.env.PAYLOAD_MAJOR === '4'
   : 'node_modules/@payloadcms/next/dist/views/Document/getVersions.js'
 const { getVersions } = (await import(/* @vite-ignore */ join(process.cwd(), root))) as { getVersions: (args: Doc) => Promise<Doc> }
 
-const databases = process.env.POSTGRES_URL ? ['Postgres'] : ['SQLite', 'SQLite with transactions']
+const databases = databaseName === 'SQLite' ? ['SQLite', 'SQLite with transactions'] : [databaseName]
 
 describe.each(databases)('publishing a draft after a change in the tree, on %s', (name) => {
   let payload: Payload

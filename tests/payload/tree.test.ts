@@ -6,6 +6,7 @@
 import { getPayload, type CollectionConfig, type Payload, type SanitizedConfig } from 'payload'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { getRedirectMap, pageTreePlugin } from '../../src/index.js'
+import { databaseName } from '../database.js'
 import { client, siteConfig } from './site.js'
 
 const onPayload4 = process.env.PAYLOAD_MAJOR === '4'
@@ -31,7 +32,7 @@ beforeAll(async () => {
 
 describe('page tree on a real Payload', () => {
   it('keeps the folder collection and its fields the same on both majors', () => {
-    expect(payload.db.name).toBe(process.env.POSTGRES_URL ? 'postgres' : 'sqlite')
+    expect(payload.db.name).toBe({ Postgres: 'postgres', MongoDB: 'mongoose', SQLite: 'sqlite' }[databaseName])
     const folders = payload.collections['payload-folders' as never] as any
     const names = folders.config.flattenedFields.map((field: { name: string }) => field.name)
     expect(names).toEqual(expect.arrayContaining(['name', 'folder', 'folderType', 'pathSegment', 'sortOrder']))

@@ -74,10 +74,10 @@ function operationErrorStatus(error: unknown): number {
   return status === 403 || status === 404 ? status : 500
 }
 
-/** Postgres stops one of two changes that wait for each other, and SQLite one that waits too long. */
+/** Postgres stops one of two changes that wait for each other, SQLite one that waits too long, and MongoDB the second to change a document. */
 function isBusy(error: unknown): boolean {
   for (let cause = error; typeof cause === 'object' && cause !== null; cause = (cause as { cause?: unknown }).cause) {
-    if (/^(40P01|40001|SQLITE_BUSY.*)$/.test(String((cause as { code?: unknown }).code))) return true
+    if (/^(40P01|40001|SQLITE_BUSY.*|112|251)$/.test(String((cause as { code?: unknown }).code))) return true
   }
   return false
 }
