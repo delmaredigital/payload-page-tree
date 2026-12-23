@@ -1,0 +1,14 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { treeFixture } from '../helpers/treeFixture.js'
+
+afterEach(() => vi.restoreAllMocks())
+
+it.each([['40P01', 503], ['40001', 503], ['SQLITE_BUSY', 503], ['SQLITE_BUSY_SNAPSHOT', 503], ['23505', 500]])('answers a database error %s with %s', async (code, status) => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  const f = treeFixture()
+  // As Drizzle reports it: the query in the message, the reason in the cause
+  f.update.mockRejectedValueOnce(new Error('Failed query: update "pages"', { cause: Object.assign(new Error('deadlock detected'), { code }) }))
+  const response = await f.call('rename', { type: 'page', id: '1', collection: 'pages', name: 'New' })
+  expect(response.status).toBe(status)
+  if (status === 503) expect((await response.json()).error).toBe('Someone else changed the same pages at that moment. Please try again.')
+})
