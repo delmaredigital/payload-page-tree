@@ -1753,13 +1753,13 @@ function removeNodeAndCapture(
   id: string,
   capture: (node: TreeNodeType) => void,
 ): TreeNodeType[] {
-  return nodes.filter((node) => {
+  // Copies instead of changing the nodes: a move that fails puts the old tree back.
+  return nodes.flatMap((node) => {
     if (node.id === id) {
       capture(node)
-      return false
+      return []
     }
-    node.children = removeNodeAndCapture(node.children, id, capture)
-    return true
+    return [{ ...node, children: removeNodeAndCapture(node.children, id, capture) }]
   })
 }
 

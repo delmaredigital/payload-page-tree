@@ -13,6 +13,11 @@ All notable changes to this project will be documented in this file.
   - Payload 4 refuses to move a folder into one of its own subfolders. Payload 3 moved the subfolder up instead.
   - Payload 4 requires Node 24.22.3 or later, Next.js 16.4.5 or later, and its own migration for SQL databases.
 
+### Fixed
+
+- **New folders inside a limited folder**: Creating a folder in the tree beneath one that only allows certain collections (`folderType`) failed. The new folder now allows the same collections as its parent.
+- **A failed move no longer hides the item**: When a drag-and-drop move was refused, the page or folder disappeared from the tree until the page was reloaded. It now goes back to where it was.
+
 ## [0.4.1] - 2026-11-09
 
 ### Security
