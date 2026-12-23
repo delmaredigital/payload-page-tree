@@ -2,6 +2,7 @@ import { appendVersionToQueryKey, commitTransaction, deepCopyObjectSimple, Forbi
 import type { CollectionSlug, PayloadRequest, TypedLocale, TypeWithID, TypeWithVersion, Where } from 'payload'
 import { foldersAreCollections } from '../folders.js'
 import { holdPage } from './holdPage.js'
+import { namedLanguage, needsName, pickLanguage } from './namedLanguage.js'
 
 type Data = Record<string, unknown>
 /** Payload keeps one status per page, or one per language. */
@@ -55,9 +56,12 @@ export async function updatePage(req: PayloadRequest, { collection: slug, id, da
   const config = req.payload.collections[slug]?.config
   // Saving "all" languages would also set the status of all of them.
   const { localization } = req.payload.config ?? {}
-  const locale = req.locale === 'all' && localization ? localization.defaultLocale : req.locale
+  let locale = req.locale === 'all' && localization ? localization.defaultLocale : req.locale
+  // Moving a page that was only written in Spanish must not ask for its English title.
+  const anyLanguage = !(typeof data === 'object' && 'title' in data) && needsName(req, slug, 'title')
   const save = async (base: 'live' | 'newest', { draft = false, autosave = false, liveSlug }: { draft?: boolean; autosave?: boolean; liveSlug?: unknown } = {}) => {
     const requested = req.locale
+    if (locale !== requested && anyLanguage) req.locale = locale
     try {
       await req.payload.update({
         collection,
@@ -75,7 +79,10 @@ export async function updatePage(req: PayloadRequest, { collection: slug, id, da
     }
   }
 
-  if (!config?.versions || !config.versions.drafts) return save('live')
+  if (!config?.versions || !config.versions.drafts) {
+    if (anyLanguage) locale = (await namedLanguage(req, slug, id, 'title')).locale ?? locale
+    return save('live')
+  }
 
   const ownsTransaction = await initTransaction(req)
   // Without transaction support Payload can leave an empty ID behind.
@@ -109,6 +116,7 @@ export async function updatePage(req: PayloadRequest, { collection: slug, id, da
     if (inTransaction) await holdPage(req, slug, id)
     const live = await findLive()
     let [draft] = await findLatest()
+    if (anyLanguage) locale = (pickLanguage(req, live?.title) as typeof locale) ?? locale
     // What we save gets the time of this request, not the time it was saved. What an editor
     // saved while waiting for us is then newer, and stays the newest version. That save can
     // have begun just before this request, so take a second off, but never go back in time.

@@ -241,6 +241,9 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
     return () => window.removeEventListener('beforeunload', warn)
   }, [])
 
+  // Names are written in the language the admin panel shows
+  const inLanguage = locale ? `?locale=${encodeURIComponent(locale)}` : ''
+
   // API call helper with error handling
   const apiCall = useCallback(async (endpoint: string, options: RequestInit = {}) => {
     const send = () => fetch(`/api${endpoint}`, {
@@ -672,7 +675,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
       setSaved((current) => updateNodeInTree(current, node.id, { name: newName }))
 
       try {
-        await apiCall(`/page-tree/rename${locale ? `?locale=${encodeURIComponent(locale)}` : ''}`, {
+        await apiCall(`/page-tree/rename${inLanguage}`, {
           method: 'POST',
           body: JSON.stringify({
             type: node.type,
@@ -689,7 +692,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
         toast.error(message)
       }
     },
-    [apiCall, locale],
+    [apiCall, inLanguage],
   )
 
   // Handle rename — display field only, no slug impact
@@ -784,7 +787,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
             const pageParentId = node.id === 'root'
               ? null
               : node.type === 'folder' ? rawId : stripIdPrefix(node.folderId ?? null)
-            const result = (await apiCall('/page-tree/create', {
+            const result = (await apiCall(`/page-tree/create${inLanguage}`, {
               method: 'POST',
               body: JSON.stringify({
                 type: 'page',
@@ -822,7 +825,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
             const folderParentId = node.id === 'root'
               ? null
               : node.type === 'folder' ? rawId : stripIdPrefix(node.folderId ?? null)
-            const result = (await apiCall('/page-tree/create', {
+            const result = (await apiCall(`/page-tree/create${inLanguage}`, {
               method: 'POST',
               body: JSON.stringify({
                 type: 'folder',
@@ -971,7 +974,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
         }
       }
     },
-    [data, adminRoute, collections, selectedCollection, apiCall, puckEnabled, getEditUrl],
+    [data, adminRoute, collections, selectedCollection, apiCall, puckEnabled, getEditUrl, inLanguage],
   )
 
   // Execute the actual delete operation
@@ -1394,6 +1397,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
           style={{
             display: 'flex',
             alignItems: 'center',
+            flexWrap: 'wrap', // Two or more rows on a phone
             gap: '12px',
             marginBottom: '16px',
             padding: '0 4px',
@@ -1430,7 +1434,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
           )}
 
           {/* Search input */}
-          <div style={{ position: 'relative', flex: 1 }}>
+          <div style={{ position: 'relative', flex: '1 1 200px' }}>
             <svg
               width="16"
               height="16"

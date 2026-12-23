@@ -22,7 +22,12 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - **Renaming in another language**: With the admin set to Spanish, a new name given in the tree replaced the title in the default language, and the Spanish title stayed as it was. The name is now saved in the language the tree shows.
+- **New pages and folders in another language**: With the admin set to Spanish, New Page saved its placeholder as the title in the default language. Renaming the page only changed the Spanish title, so “New Page” went public in English. The placeholder is now saved in the language the tree shows.
+  - If the title is required, the tree publishes such a page only once it also has a title in the default language, and says so. You can publish one language from the page's own screen.
+  - A page or folder without a name in the default language can still be moved, reordered, duplicated and unpublished in the tree, and its address can change. Before, the answer was “The following field is invalid: Title”.
 - **Two changes at once on MongoDB**: On a server with transactions, MongoDB refuses the second of two changes to one page. The answer was a `500` with the database's own message. It is now a `503` that says to try again, as on Postgres. Nothing was lost before either.
+- **Folders too large for MongoDB**: MongoDB stops a change that takes longer than a minute. Nothing was moved, but the message was the database's own, or said to try again, which could not help. It now says that the folder has too many pages to change at once, and what to do instead.
+- **The toolbar on a phone**: New Page was cut off at the right edge. The buttons now wrap.
 
 ## [0.4.2] - 2026-12-23
 

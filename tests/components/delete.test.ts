@@ -93,6 +93,16 @@ it.each([['es', '/api/page-tree/rename?locale=es'], [undefined, '/api/page-tree/
   expect((fetch.mock.calls[0] as unknown as [string])[0]).toBe(expected)
 })
 
+it.each([['newPage', 'es', '?locale=es'], ['newFolder', 'es', '?locale=es'], ['newPage', undefined, '']])('creates a page or folder in the language the tree shows (%s, %s)', async (action, locale, query) => {
+  const folder: TreeNode = { id: 'folder-1', rawId: '1', type: 'folder', name: 'Folder', children: [], pageCount: 0, sortOrder: 0, folderId: null }
+  const fetch = vi.fn(async () => Response.json({ success: false }))
+  vi.stubGlobal('fetch', fetch)
+  const root = PageTreeClient({ treeData: [folder], collections: ['pages'], selectedCollection: 'pages', adminRoute: '/admin', locale })
+  await findElement(root, ContextMenuProvider).props.onAction(folder, action)
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+  expect((fetch.mock.calls[0] as unknown as [string])[0]).toBe(`/api/page-tree/create${query}`)
+})
+
 /** A folder with a few pages, and what the tree shows of them after each change. */
 function pagesOf(names: string[], fetch: (...args: any[]) => Promise<Response>) {
   vi.stubGlobal('fetch', fetch)

@@ -6,6 +6,7 @@ import { trustedRead, userRead } from '../utils/readAccess.js'
 import { slugify } from '../utils/getFolderPath.js'
 import { getRedirectMap } from '../utils/redirectMap.js'
 import { updatePage } from '../utils/updatePage.js'
+import { namedLanguage } from '../utils/namedLanguage.js'
 import {
   findAvailableSegment,
   isSegmentAvailable,
@@ -82,7 +83,23 @@ function isBusy(error: unknown): boolean {
   return false
 }
 
-function failure(error: unknown, fallback: string): Response {
+/**
+ * MongoDB ends a transaction after a minute, or when it no longer fits in memory. The next write
+ * then fails with the same code as after another change, so only the time tells them apart.
+ */
+function isTooLarge(error: unknown, startedAt: number): boolean {
+  for (let cause = error; typeof cause === 'object' && cause !== null; cause = (cause as { cause?: unknown }).cause) {
+    const { code } = cause as { code?: unknown }
+    if (code === 290 || code === 388 || (code === 251 && Date.now() - startedAt > 30_000)) return true
+  }
+  return false
+}
+
+/** `folder`: for a change to a whole folder in one transaction, when it began and what to do if it is too large. */
+function failure(error: unknown, fallback: string, folder?: { startedAt: number; advice: string }): Response {
+  if (folder && isTooLarge(error, folder.startedAt)) {
+    return Response.json({ error: `This folder has too many pages to change at once, so nothing was changed. ${folder.advice}` }, { status: 422 })
+  }
   if (isBusy(error)) {
     return Response.json({ error: 'Someone else changed the same pages at that moment. Please try again.' }, { status: 503 })
   }
@@ -132,6 +149,7 @@ export function createMoveHandler(options: TreeEndpointOptions): PayloadHandler 
   const { collections, folderSlug } = options
 
   return async (req) => {
+    const startedAt = Date.now()
     try {
       const body = (await req.json?.()) as MovePayload & { updateSlugs?: boolean }
 
@@ -157,11 +175,13 @@ export function createMoveHandler(options: TreeEndpointOptions): PayloadHandler 
         // Move folder - pass updateSlugs context to trigger cascade if requested
         await requireReadableTarget(req, folderSlug, id)
         await requireReadableDestination()
+        const language = await namedLanguage(req, folderSlug, id, 'name')
         await updateReadableTarget(() => req.payload.update({
           collection: folderSlug as CollectionSlug,
           id,
           data: { folder: newParentId || null, sortOrder: newIndex },
           context: { updateSlugs, slugChangeReason: 'move' },
+          ...language,
           ...userRead(req),
         }))
       } else {
@@ -179,7 +199,7 @@ export function createMoveHandler(options: TreeEndpointOptions): PayloadHandler 
       return Response.json({ success: true })
     } catch (error) {
       console.error('[payload-page-tree] Move error:', error)
-      return failure(error, 'Move failed')
+      return failure(error, 'Move failed', { startedAt, advice: 'Move it again with “Keep existing URL”, then choose “Regenerate URLs” in its menu.' })
     }
   }
 }
@@ -213,6 +233,7 @@ export function createReorderHandler(options: TreeEndpointOptions): PayloadHandl
             collection: folderSlug as CollectionSlug,
             id: item.id,
             data: { sortOrder: item.sortOrder },
+            ...(await namedLanguage(req, folderSlug, item.id, 'name')),
             ...userRead(req),
           })
         }
@@ -438,6 +459,7 @@ export function createDeleteHandler(options: TreeEndpointOptions): PayloadHandle
   const { collections, folderSlug } = options
 
   return async (req) => {
+    const startedAt = Date.now()
     try {
       if (!req.url) {
         return Response.json({ error: 'Invalid request URL' }, { status: 400 })
@@ -482,7 +504,7 @@ export function createDeleteHandler(options: TreeEndpointOptions): PayloadHandle
       return Response.json({ success: true })
     } catch (error) {
       console.error('[payload-page-tree] Delete error:', error)
-      return failure(error, 'Delete failed')
+      return failure(error, 'Delete failed', { startedAt, advice: 'Delete the folders inside it first.' })
     }
   }
 }
@@ -547,10 +569,12 @@ export function createDuplicateHandler(options: TreeEndpointOptions): PayloadHan
       const versions = req.payload.collections[collection]?.config.versions
       const draftsEnabled = Boolean(versions && versions.drafts)
 
+      const language = await namedLanguage(req, collection, id, 'title')
       // Read the same version Payload duplicates (the latest draft when drafts are on).
       const original = await req.payload.findByID({
         collection: collection as CollectionSlug,
         id,
+        ...language,
         ...(draftsEnabled ? { draft: true } : {}),
         ...userRead(req),
       })
@@ -607,6 +631,7 @@ export function createDuplicateHandler(options: TreeEndpointOptions): PayloadHan
           [pageSegmentFieldName]: newPageSegment,
           slugHistory: [],
         },
+        ...language,
         ...(draftsEnabled ? { draft: true } : {}),
         ...userRead(req),
       })
@@ -620,13 +645,21 @@ export function createDuplicateHandler(options: TreeEndpointOptions): PayloadHan
 }
 
 /**
- * Payload 4 publishes a page in every language only when each has what it needs, such as a
- * translated title. Its own message names the field, but not always the language.
+ * A page can't be published while a language lacks what it needs, such as a translated title. Payload 4
+ * looks at every language, Payload 3 at one. Its own message names the field, but not always the language.
  */
-function incompleteLanguages(error: unknown): string | undefined {
+function incompleteLanguages(error: unknown, req: PayloadRequest, collection?: string): string | undefined {
   const errors = (error as { data?: { errors?: { label?: unknown; locale?: string; path: string }[] } } | null)?.data?.errors
-  if (!Array.isArray(errors) || !errors.some(({ locale }) => locale)) return
-  const fields = errors.map(({ label, locale, path }) => `${typeof label === 'string' ? label : path}${locale ? ` (${locale})` : ''}`)
+  if (!Array.isArray(errors) || !collection) return
+  const { localization } = req.payload.config
+  const localized = (path: string) =>
+    req.payload.collections[collection]?.config.flattenedFields?.some((field) => field.name === path && 'localized' in field && field.localized)
+  const missing = errors.map(({ label, locale, path }) => ({
+    field: typeof label === 'string' ? label : path,
+    locale: locale ?? (localization && localized(path) ? (req.locale ?? localization.defaultLocale) : undefined),
+  }))
+  if (!missing.some(({ locale }) => locale)) return
+  const fields = missing.map(({ field, locale }) => `${field}${locale ? ` (${locale})` : ''}`)
   return `The page was not published, because it is not complete in every language: ${fields.join(', ')}. Complete it, or open the page to publish one language.`
 }
 
@@ -637,6 +670,7 @@ export function createStatusHandler(options: TreeEndpointOptions): PayloadHandle
   const { collections } = options
 
   return async (req) => {
+    let collection: string | undefined
     try {
       const body = (await req.json?.()) as { id: string; collection: string; status: 'draft' | 'published' }
 
@@ -644,13 +678,16 @@ export function createStatusHandler(options: TreeEndpointOptions): PayloadHandle
         return Response.json({ error: 'Missing required fields: id, collection, status' }, { status: 400 })
       }
 
+      collection = body.collection
       // The ID as it is stored: Payload 4 compares it, and takes the page for another one with the same
       // address when a number comes in as text.
       const { id } = (await requireReadableTarget(req, body.collection, body.id)) as { id: string | number }
+      const language = body.status === 'draft' ? await namedLanguage(req, collection, id, 'title') : {}
       await updateReadableTarget(() => req.payload.update({
         collection: body.collection as CollectionSlug,
         id,
         data: { _status: body.status },
+        ...language,
         // With localized fields, Payload 4 keeps a status per language. The tree shows
         // and changes one status for the whole page, as on Payload 3.
         ...(foldersAreCollections && (body.status === 'draft' ? { unpublishAllLocales: true } : { publishAllLocales: true })),
@@ -659,7 +696,7 @@ export function createStatusHandler(options: TreeEndpointOptions): PayloadHandle
 
       return Response.json({ success: true })
     } catch (error) {
-      const incomplete = incompleteLanguages(error)
+      const incomplete = incompleteLanguages(error, req, collection)
       if (incomplete) return Response.json({ error: incomplete }, { status: 400 })
       console.error('[payload-page-tree] Status update error:', error)
       return failure(error, 'Status update failed')
@@ -998,6 +1035,7 @@ export function createEditUrlHandler(options: TreeEndpointOptions): PayloadHandl
   const { collections, folderSlug, segmentFieldName = 'pathSegment', pageSegmentFieldName = 'pageSegment' } = options
 
   return async (req) => {
+    const startedAt = Date.now()
     try {
       const body = (await req.json?.()) as {
         type: 'page' | 'folder'
@@ -1074,6 +1112,7 @@ export function createEditUrlHandler(options: TreeEndpointOptions): PayloadHandl
           id,
           data: { [segmentFieldName]: slugifiedSegment },
           context: { updateSlugs: true, slugChangeReason: 'edit-url' },
+          ...(await namedLanguage(req, folderSlug, id, 'name')),
           ...userRead(req),
         })
       } else {
@@ -1089,7 +1128,7 @@ export function createEditUrlHandler(options: TreeEndpointOptions): PayloadHandl
       return Response.json({ success: true })
     } catch (error) {
       console.error('[payload-page-tree] Edit URL error:', error)
-      return failure(error, 'Edit URL failed')
+      return failure(error, 'Edit URL failed', { startedAt, advice: 'Change the segment on the folder\'s own edit screen, then choose “Regenerate URLs” in its menu here.' })
     }
   }
 }
