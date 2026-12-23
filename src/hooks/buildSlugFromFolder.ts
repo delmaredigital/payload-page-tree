@@ -130,6 +130,17 @@ export function createBuildSlugHook(options: BuildSlugOptions): CollectionBefore
       data.slugHistory = [historyEntry, ...existingHistory].slice(0, MAX_SLUG_HISTORY)
     }
 
+    // This is the newer draft of a live page, which just got an address of its own. Once
+    // the draft is published that address is gone, so it must redirect too.
+    const livePage = context?.livePage as { id: unknown; slug: unknown } | undefined
+    if (livePage && String(livePage.id) === String(originalDoc?.id) && typeof livePage.slug === 'string' && livePage.slug !== newSlug) {
+      const history: SlugHistoryEntry[] = data.slugHistory || originalDoc?.slugHistory || []
+      if (!history.some(({ slug }) => slug === livePage.slug)) {
+        const reason = (context?.slugChangeReason as SlugChangeReason) || 'manual'
+        data.slugHistory = [{ slug: livePage.slug, changedAt: new Date().toISOString(), reason }, ...history].slice(0, MAX_SLUG_HISTORY)
+      }
+    }
+
     // Update slug if changed
     if (data.slug !== newSlug) {
       data.slug = newSlug

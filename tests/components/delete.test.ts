@@ -16,7 +16,10 @@ vi.mock('react', async (original) => ({
   },
   useCallback: (fn: any) => fn,
   useMemo: (fn: any) => fn(),
-  useRef: () => ({ current: null }),
+  useRef: (initial: any) => {
+    const index = hooks.index++
+    return (hooks.values[index] ??= { current: initial })
+  },
 }))
 vi.mock('react-arborist', () => ({ Tree: () => null }))
 vi.mock('sonner', () => ({ Toaster: () => null, toast: { success: vi.fn(), error: vi.fn() } }))
@@ -69,8 +72,47 @@ it('sends the page collection through the drag-and-drop move callback', async ()
   vi.stubGlobal('fetch', fetch)
   const root = PageTreeClient({ treeData: [node], collections: ['pages', 'posts'], selectedCollection: 'posts', adminRoute: '/admin' })
   await findElement(root, Tree).props.onMove({ dragIds: [node.id], parentId: null, index: 2 })
-  expect(fetch).toHaveBeenCalledTimes(1)
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
   const [path, init] = fetch.mock.calls[0] as unknown as [string, RequestInit]
   expect(path).toBe('/api/page-tree/move')
   expect(JSON.parse(init.body as string)).toMatchObject({ type: 'page', id: '1', collection: 'posts', newIndex: 2 })
+})
+
+/** Two pages in the root of the tree, and what the tree shows of them after each change. */
+function twoPages(fetch: () => Promise<Response>) {
+  vi.stubGlobal('fetch', fetch)
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  const page = (id: string): TreeNode => ({ id: `pages-${id}`, rawId: id, type: 'page', collection: 'pages', name: id, children: [], pageCount: 0, sortOrder: 0, folderId: 'folder-1' })
+  const treeData: TreeNode[] = [{ id: 'folder-1', rawId: '1', type: 'folder', name: 'Folder', pageCount: 2, sortOrder: 0, folderId: null, children: [page('a'), page('b')] }]
+  const tree = () => {
+    hooks.index = 0
+    return findElement(PageTreeClient({ treeData, collections: ['pages'], selectedCollection: 'pages', adminRoute: '/admin' }), Tree).props
+  }
+  return { move: (id: string, index: number) => tree().onMove({ dragIds: [`pages-${id}`], parentId: 'folder-1', index }), shown: () => tree().data[0].children.map(({ name }: TreeNode) => name) }
+}
+
+it('shows a move at once, and puts the page back where it was when the server refuses it', async () => {
+  let answer!: (response: Response) => void
+  const { move, shown } = twoPages(() => new Promise((resolve) => { answer = resolve }))
+  move('a', 1)
+  expect(shown()).toEqual(['b', 'a'])
+  await vi.waitFor(() => expect(answer).toBeDefined())
+  answer(Response.json({ error: 'Refused' }, { status: 403 }))
+  await vi.waitFor(() => expect(shown()).toEqual(['a', 'b']))
+})
+
+it('sends changes one at a time, in order, and goes on after one fails', async () => {
+  const answers: ((response: Response) => void)[] = []
+  const fetch = vi.fn((_path: string, _init: RequestInit) => new Promise<Response>((resolve) => { answers.push(resolve) }))
+  const { move } = twoPages(fetch as never)
+  move('a', 1)
+  move('a', 0)
+  move('b', 0)
+  for (let sent = 1; sent <= 3; sent++) {
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(sent))
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(fetch).toHaveBeenCalledTimes(sent)
+    answers[sent - 1](sent === 1 ? Response.json({ error: 'Refused' }, { status: 500 }) : Response.json({ success: true }))
+  }
+  expect(fetch.mock.calls.map(([, init]) => JSON.parse(init.body as string)).map(({ id, newIndex }) => [id, newIndex])).toEqual([['a', 1], ['a', 0], ['b', 0]])
 })
