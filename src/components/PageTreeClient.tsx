@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useCallback, useRef, useMemo } from 'react'
+import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
 import { Tree, type TreeApi } from 'react-arborist'
 import { Toaster, toast } from 'sonner'
 import type { TreeNode as TreeNodeType, ContextMenuAction } from '../types.js'
@@ -229,6 +229,15 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
 
   // The last change sent to the server
   const lastChange = useRef<Promise<unknown>>(Promise.resolve())
+  // How many changes still wait for their turn. They are lost when the page closes.
+  const waiting = useRef(0)
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => {
+      if (waiting.current > 0) event.preventDefault()
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [])
 
   // API call helper with error handling
   const apiCall = useCallback(async (endpoint: string, options: RequestInit = {}) => {
@@ -242,7 +251,11 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
     let request: Promise<Response>
     if (options.method) {
       // Changes go out one at a time, in the order they were made. The tree already shows them.
-      request = lastChange.current.then(send)
+      waiting.current++
+      request = lastChange.current.then(() => {
+        waiting.current--
+        return send()
+      })
       lastChange.current = request.catch(() => {})
     } else {
       request = send()
@@ -292,7 +305,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
         }
       } catch (error) {
         console.error('Move failed:', error)
-        toast.error('Move failed')
+        toast.error(error instanceof Error ? error.message : 'Move failed')
       } finally {
         setMoves((current) => current.filter((other) => other !== move))
       }

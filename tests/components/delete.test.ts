@@ -15,6 +15,10 @@ vi.mock('react', async (original) => ({
     return [hooks.values[index], (next: any) => { hooks.values[index] = typeof next === 'function' ? next(hooks.values[index]) : next }]
   },
   useCallback: (fn: any) => fn,
+  useEffect: (fn: any) => {
+    const index = hooks.index++
+    hooks.values[index] ??= [fn()]
+  },
   useMemo: (fn: any) => fn(),
   useRef: (initial: any) => {
     const index = hooks.index++
@@ -38,7 +42,8 @@ function findElement(root: any, type: any, predicate = (_element: any) => true):
   }
 }
 
-beforeEach(() => { hooks.values = []; hooks.index = 0; vi.stubGlobal('React', React) })
+const page = { addEventListener: vi.fn(), removeEventListener: vi.fn() }
+beforeEach(() => { hooks.values = []; hooks.index = 0; vi.stubGlobal('React', React); vi.stubGlobal('window', page); page.addEventListener.mockClear() })
 afterEach(() => vi.unstubAllGlobals())
 
 it.each(['page', 'folder'] as const)('sends the selected %s through the real delete confirmation callback', async (type) => {
@@ -154,4 +159,21 @@ it.each([
   move('a', 2)
   await settle()
   expect(shown()).toEqual(expected)
+})
+
+it('warns before closing the page only while changes wait for their turn', async () => {
+  const answers: ((response: Response) => void)[] = []
+  const { move } = pagesOf(['a', 'b'], () => new Promise((resolve) => { answers.push(resolve) }))
+  move('a', 1)
+  await settle()
+  const [name, warn] = page.addEventListener.mock.calls[0]
+  expect(name).toBe('beforeunload')
+  const warns = () => { const preventDefault = vi.fn(); warn({ preventDefault }); return preventDefault.mock.calls.length > 0 }
+  // On its way: the server finishes this one by itself
+  expect(warns()).toBe(false)
+  move('a', 0)
+  expect(warns()).toBe(true)
+  answers[0](accepted())
+  await settle()
+  expect([answers.length, warns()]).toEqual([2, false])
 })
