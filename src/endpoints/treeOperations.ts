@@ -615,7 +615,7 @@ export function createDuplicateHandler(options: TreeEndpointOptions): PayloadHan
       console.error('[payload-page-tree] Duplicate error:', error)
       return Response.json(
         { error: error instanceof Error ? error.message : 'Duplicate failed' },
-        { status: 500 },
+        { status: operationErrorStatus(error) },
       )
     }
   }
@@ -635,7 +635,8 @@ export function createStatusHandler(options: TreeEndpointOptions): PayloadHandle
         return Response.json({ error: 'Missing required fields: id, collection, status' }, { status: 400 })
       }
 
-      await req.payload.update({
+      await requireReadableTarget(req, body.collection, body.id)
+      await updateReadableTarget(() => req.payload.update({
         collection: body.collection as CollectionSlug,
         id: body.id,
         data: { _status: body.status },
@@ -643,14 +644,14 @@ export function createStatusHandler(options: TreeEndpointOptions): PayloadHandle
         // and changes one status for the whole page, as on Payload 3.
         ...(foldersAreCollections && (body.status === 'draft' ? { unpublishAllLocales: true } : { publishAllLocales: true })),
         ...userRead(req),
-      })
+      }))
 
       return Response.json({ success: true })
     } catch (error) {
       console.error('[payload-page-tree] Status update error:', error)
       return Response.json(
         { error: error instanceof Error ? error.message : 'Status update failed' },
-        { status: 500 },
+        { status: operationErrorStatus(error) },
       )
     }
   }

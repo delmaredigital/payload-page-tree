@@ -16,6 +16,9 @@ function snakeCase(slug: string): string {
   return slug.replace(/(.)([A-Z]+)/g, (_, before: string, capitals: string) => `${before}_${capitals.toLowerCase().split('').join('_')}`).toLowerCase()
 }
 
+/** Collections whose table was not found, to say so only once. */
+const warned = new Set<string>()
+
 const quoteName = (name: string) => `"${name.replaceAll('"', '""')}"`
 /** As `escapeLiteral` in node-postgres. */
 const quoteValue = (value: string) => `${value.includes('\\') ? 'E' : ''}'${value.replaceAll('\\', '\\\\').replaceAll("'", "''")}'`
@@ -31,9 +34,18 @@ const quoteValue = (value: string) => `${value.includes('\\') ? 'E' : ''}'${valu
  */
 export async function holdPage(req: PayloadRequest, collection: string, id: string | number): Promise<void> {
   const db = req.payload.db as unknown as Postgres
+  if (db.name !== 'postgres') return
   const session = db.sessions?.[(await req.transactionID)!]
   const table = db.tableNameMap?.get(snakeCase(collection))
-  if (db.name !== 'postgres' || !db.execute || !session || !table) return
+  if (!db.execute || !session || !table) {
+    if (!warned.has(collection)) {
+      warned.add(collection)
+      req.payload.logger.warn(
+        `[payload-page-tree] Could not find the database table of "${collection}", so changes made to one page at the same moment do not wait for each other. Please report this with your versions of Payload and its database adapter.`,
+      )
+    }
+    return
+  }
   const from = [db.schemaName, table].filter((name) => name !== undefined).map((name) => quoteName(name!)).join('.')
   await db.execute({ db: session.db, raw: `select 1 from ${from} where "id" = ${quoteValue(String(id))} for update` })
 }

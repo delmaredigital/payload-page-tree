@@ -205,7 +205,11 @@ function sortTreeData(nodes: TreeNodeType[], sortOption: SortOption): TreeNodeTy
 }
 
 export function PageTreeClient({ treeData, collections, selectedCollection, adminRoute, puckEnabled = false, getEditUrl }: PageTreeClientProps) {
-  const [data, setData] = useState(treeData)
+  // The tree as the server has it, and the moves it has not answered yet. A move that fails only
+  // has to leave the list: those made before and after it stay.
+  const [saved, setSaved] = useState(treeData)
+  const [moves, setMoves] = useState<Move[]>([])
+  const data = useMemo(() => moves.reduce(applyMove, saved), [moves, saved])
   const [search, setSearch] = useState('')
   const [sortOption, setSortOption] = useState<SortOption>('default')
   const treeRef = useRef<TreeApi<TreeNodeType>>(null)
@@ -262,12 +266,8 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
       node: TreeNodeType,
       updateSlugs: boolean = false,
     ) => {
-      // Optimistic update with recalculated page counts
-      // Use functional update to ensure each move builds on the previous state
-      setData((currentData) => {
-        const movedData = moveNodeInTree(currentData, dragIds[0], parentId, index)
-        return recalculatePageCounts(movedData)
-      })
+      const move: Move = { id: dragIds[0], parentId, index }
+      setMoves((current) => [...current, move])
 
       // API call - use raw IDs without prefixes
       try {
@@ -282,6 +282,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
             updateSlugs,
           }),
         })
+        setSaved((current) => applyMove(current, move))
         if (updateSlugs) {
           if (node.type === 'folder') {
             toast.success('URLs updated to match new folder location')
@@ -292,11 +293,11 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
       } catch (error) {
         console.error('Move failed:', error)
         toast.error('Move failed')
-        // Revert on error
-        setData(treeData)
+      } finally {
+        setMoves((current) => current.filter((other) => other !== move))
       }
     },
-    [treeData, apiCall],
+    [apiCall],
   )
 
   // Handle drag-and-drop move (supports multi-select)
@@ -653,8 +654,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
   const executeRename = useCallback(
     async (node: TreeNodeType, newName: string) => {
       // Optimistic update
-      const newData = updateNodeInTree(data, node.id, { name: newName })
-      setData(newData)
+      setSaved((current) => updateNodeInTree(current, node.id, { name: newName }))
 
       try {
         await apiCall('/page-tree/rename', {
@@ -669,12 +669,12 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
         toast.success(`Renamed to "${newName}"`)
       } catch (error) {
         console.error('Rename failed:', error)
-        setData(treeData)
+        setSaved((current) => updateNodeInTree(current, node.id, { name: node.name }))
         const message = error instanceof Error ? error.message : 'Rename failed'
         toast.error(message)
       }
     },
-    [data, treeData, apiCall],
+    [apiCall],
   )
 
   // Handle rename — display field only, no slug impact
@@ -850,10 +850,9 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
                   status: action === 'publish' ? 'published' : 'draft',
                 }),
               })
-              const newData = updateNodeInTree(data, node.id, {
+              setSaved((current) => updateNodeInTree(current, node.id, {
                 status: action === 'publish' ? 'published' : 'draft',
-              })
-              setData(newData)
+              }))
               toast.success(action === 'publish' ? 'Page published' : 'Page unpublished')
             } catch (error) {
               console.error('Status update failed:', error)
@@ -975,9 +974,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
           { method: 'DELETE' },
         )
         // Remove node and recalculate page counts
-        const removedData = removeNodeFromTree(data, node.id)
-        const newData = recalculatePageCounts(removedData)
-        setData(newData)
+        setSaved((current) => recalculatePageCounts(removeNodeFromTree(current, node.id)))
         toast.success(`${node.type === 'folder' ? 'Folder' : 'Page'} deleted`)
       } catch (error) {
         console.error('Delete failed:', error)
@@ -985,7 +982,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
         toast.error(message)
       }
     },
-    [data, apiCall],
+    [apiCall],
   )
 
   // Confirm delete operation
@@ -1708,11 +1705,10 @@ function recalculatePageCounts(nodes: TreeNodeType[]): TreeNodeType[] {
 }
 
 function removeNodeFromTree(nodes: TreeNodeType[], id: string): TreeNodeType[] {
-  return nodes.filter((node) => {
-    if (node.id === id) return false
-    node.children = removeNodeFromTree(node.children, id)
-    return true
-  })
+  // Copies instead of changing the nodes: React still uses the old tree.
+  return nodes
+    .filter((node) => node.id !== id)
+    .map((node) => ({ ...node, children: removeNodeFromTree(node.children, id) }))
 }
 
 function updateNodeInTree(
@@ -1731,22 +1727,27 @@ function updateNodeInTree(
   })
 }
 
+interface Move {
+  id: string
+  parentId: string | null
+  index: number
+}
+
+function applyMove(nodes: TreeNodeType[], { id, parentId, index }: Move): TreeNodeType[] {
+  return recalculatePageCounts(moveNodeInTree(nodes, id, parentId, index))
+}
+
 function moveNodeInTree(
   nodes: TreeNodeType[],
   nodeId: string,
   newParentId: string | null,
   index: number,
 ): TreeNodeType[] {
-  // Find and remove the node
-  let movedNode: TreeNodeType | null = null
-  const withoutNode = removeNodeAndCapture(nodes, nodeId, (n) => {
-    movedNode = n
-  })
-
-  if (!movedNode) return nodes
-
-  // Store in a const for proper type narrowing
-  const nodeToMove: TreeNodeType = movedNode
+  const nodeToMove = findNode(nodes, nodeId)
+  if (!nodeToMove) return nodes
+  const withoutNode = removeNodeFromTree(nodes, nodeId)
+  // The folder can be gone by now
+  if (newParentId !== null && !findNode(withoutNode, newParentId)) return nodes
 
   // Insert at new location
   if (newParentId === null) {
@@ -1758,21 +1759,6 @@ function moveNodeInTree(
 
   // Insert into parent folder
   return insertIntoParent(withoutNode, newParentId, nodeToMove, index)
-}
-
-function removeNodeAndCapture(
-  nodes: TreeNodeType[],
-  id: string,
-  capture: (node: TreeNodeType) => void,
-): TreeNodeType[] {
-  // Copies instead of changing the nodes: a move that fails puts the old tree back.
-  return nodes.flatMap((node) => {
-    if (node.id === id) {
-      capture(node)
-      return []
-    }
-    return [{ ...node, children: removeNodeAndCapture(node.children, id, capture) }]
-  })
 }
 
 function insertIntoParent(

@@ -127,6 +127,24 @@ describe('page tree on a real Payload', () => {
     expect((await read('posts', post))!.folder ?? null).toBeNull()
   })
 
+  it('refuses to publish or duplicate a page without the right to', async () => {
+    const open = await add('page', 'Open')
+    const secret = await add('page', 'Hidden')
+    await payload.update({ overrideAccess: true, collection: 'pages', id: secret, draft: true, data: { secret: true } as never })
+    await payload.db.updateOne({ collection: 'pages', id: secret, data: { secret: true } })
+    const total = async () => (await payload.count({ overrideAccess: true, collection: 'pages' })).totalDocs
+    const before = await total()
+    const tries = async (id: number, as?: 'reader') => [
+      (await api('POST', '/page-tree/status', { id: String(id), collection: 'pages', status: 'published' }, as)).status,
+      (await api('POST', `/page-tree/duplicate?collection=pages&id=${id}`, undefined, as)).status,
+    ]
+    expect(await tries(open, 'reader')).toEqual([403, 403])
+    expect(await tries(secret, 'reader')).toEqual([404, 404])
+    expect(await tries(999_999)).toEqual([404, 404])
+    expect([(await read('pages', open))!._status, (await read('pages', secret))!._status, await total()]).toEqual(['draft', 'draft', before])
+    expect(await tries(open)).toEqual([200, 200])
+  })
+
   it('never leaves folders in a loop', async () => {
     const outer = await add('folder', 'Outer')
     const inner = await add('folder', 'Inner', outer)

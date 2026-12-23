@@ -24,10 +24,14 @@ All notable changes to this project will be documented in this file.
   - **Finding pages that went offline this way**: They are marked Draft, but their version history has a Published version. After it is a draft version that differs from the one before it only in order, name, folder or address (an address change is also in the page's URL history, with its date). A page that was unpublished on purpose and moved later looks the same, so check before you publish. To bring the page back, restore its last Published version and check its address. The draft stays in the version history. The [documentation](https://plugins.delmaredigital.com/docs/page-tree/features/tree-view) has a script that lists the pages to check.
 - **Changes at the same time**: Two quick changes to one page, by two people or two fast drags, could overlap; with a newer draft that could take the page offline. On Postgres they now take turns. Text that an editor's autosave writes meanwhile stays in the draft or, in rare cases with the first autosave of a draft, in its version history. The tree also sends its own changes one at a time, in the order you made them, and still shows them at once.
 - **Every old address redirects**: When a draft had a different address from its live page, the live page's later addresses stopped redirecting once the draft was published. The draft now remembers them.
-- **Restore and regenerate answer `403` or `404`**: Restoring an address or regenerating addresses without the right to change a page answered `500`.
+- **More refusals answer `403` or `404`**: Restoring an address, regenerating addresses, publishing, unpublishing and duplicating answered `500` when someone did not have the right to.
 - **Redirects work on SQL databases**: `getRedirectMap()` and the `redirects` endpoint failed on Postgres and SQLite with “Cannot find field for path”, so old addresses did not redirect.
 - **New folders inside a limited folder**: Creating a folder in the tree beneath one that only allows certain collections (`folderType`) failed. The new folder now allows the same collections as its parent.
-- **A failed move no longer hides the item**: When a drag-and-drop move was refused, the page or folder disappeared from the tree until the page was reloaded. It now goes back to where it was.
+- **A failed move no longer hides the item**: When a drag-and-drop move was refused, the page or folder disappeared from the tree until the page was reloaded. It now goes back to where it was, and changes made before or after it stay as they are.
+
+### Changed
+
+- **Payload 3.40 is the oldest version the package allows**: The plugin turns folders on with the `folders: true` option of a collection, which Payload has since 3.40.0. The package allowed any Payload 3, but on older versions pages had no folder field, and moving a page or changing its address failed.
 
 ## [0.4.1] - 2026-11-09
 
