@@ -10,7 +10,9 @@ export function treeFixture(customFields = false) {
   const config = pageTreePlugin(options)({
     collections: options.collections.map(slug => ({ slug, fields: [] })),
   } as unknown as Config)
-  const folderConfig = (config.folders as any).collectionOverrides[0]({ collection: { fields: [] } })
+  // Payload 3 builds the folder collection itself and lets plugins change it; on Payload 4 the plugin adds it.
+  const folderConfig = (config as any).folders?.collectionOverrides[0]({ collection: { fields: [] } })
+    ?? config.collections!.find(({ slug }) => slug === options.folderSlug)
   const rows: Record<string, Record<string, any>[]> = {
     'payload-folders': [
       { id: 'root', name: 'Root', [segmentFieldName]: 'guides' },

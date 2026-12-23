@@ -2,6 +2,7 @@ import type { Config, CollectionConfig, Field, TextField, NumberField, ArrayFiel
 import type { PageTreePluginConfig } from './types.js'
 import { createBuildSlugHook } from './hooks/buildSlugFromFolder.js'
 import { createCascadeSlugPreflightHook, createCascadeSlugUpdatesHook } from './hooks/cascadeSlugUpdates.js'
+import { configureFolders, FOLDER_FIELD, foldersAreCollections, withFolderField } from './folders.js'
 import { slugify } from './utils/getFolderPath.js'
 import {
   createMoveHandler,
@@ -68,8 +69,7 @@ export function pageTreePlugin(pluginOptions: PageTreePluginConfig = {}) {
     navLabel = 'Page Tree',
   } = adminView
 
-  // The folder field name that Payload's folders feature adds
-  const folderFieldName = 'folder'
+  const folderFieldName = FOLDER_FIELD
 
   return (config: Config): Config => {
     // Even if disabled, we need to add fields to maintain schema consistency
@@ -97,90 +97,80 @@ export function pageTreePlugin(pluginOptions: PageTreePluginConfig = {}) {
       console.warn('[payload-page-tree] No matching collections found. Plugin will only add folder fields.')
     }
 
-    // Get existing folder config (handle false, undefined, or object)
-    const existingFolderConfig =
-      config.folders && typeof config.folders === 'object' ? config.folders : {}
+    // Extend folders with pathSegment, sortOrder and the cascade hooks
+    configureFolders(config, folderSlug, (collection) => {
+      const existingFields = collection.fields || []
 
-    // Add folder collection overrides to extend folders with pathSegment
-    config.folders = {
-      ...existingFolderConfig,
-      collectionOverrides: [
-        ...(existingFolderConfig.collectionOverrides || []),
-        ({ collection }) => {
-          const existingFields = collection.fields || []
-
-          // Add pathSegment field to folders
-          const pathSegmentField: TextField = {
-            name: segmentFieldName,
-            type: 'text',
-            admin: {
-              position: 'sidebar',
-              description: 'URL path segment (e.g., "appeals" for /appeals/...)',
-            },
-            hooks: {
-              beforeValidate: [
-                // Auto-slugify the segment
-                ({ value, data }: { value?: string; data?: Record<string, unknown> }) => {
-                  if (value) return slugify(String(value))
-                  if (data?.name) return slugify(String(data.name))
-                  return value
-                },
-              ],
-            },
-          }
-
-          // Add sortOrder field for tree ordering
-          const sortOrderField: NumberField = {
-            name: 'sortOrder',
-            type: 'number',
-            defaultValue: 0,
-            admin: {
-              hidden: true,
-            },
-          }
-
-          // Create cascade hook for folder changes
-          const cascadeHook = shouldAddHooks
-            ? createCascadeSlugUpdatesHook({
-                collections: validCollections,
-                folderSlug,
-                segmentFieldName,
-                folderFieldName,
-              })
-            : undefined
-
-          // Build the folder collection with plugin fields
-          const folderCollection = {
-            ...collection,
-            fields: [...existingFields, pathSegmentField, sortOrderField],
-            hooks: {
-              ...collection.hooks,
-              beforeChange: [
-                ...(collection.hooks?.beforeChange || []),
-                ...(cascadeHook ? [createCascadeSlugPreflightHook({
-                  collections: validCollections,
-                  folderSlug,
-                  segmentFieldName,
-                  folderFieldName,
-                })] : []),
-              ],
-              afterChange: [
-                ...(collection.hooks?.afterChange || []),
-                ...(cascadeHook ? [cascadeHook] : []),
-              ],
-            },
-          }
-
-          // Apply custom folder collection modifications if provided
-          // This allows adding org scoping, custom fields, or access control
-          if (customizeFolderCollection) {
-            return customizeFolderCollection(folderCollection as unknown as Parameters<typeof customizeFolderCollection>[0]) as typeof folderCollection
-          }
-
-          return folderCollection
+      // Add pathSegment field to folders
+      const pathSegmentField: TextField = {
+        name: segmentFieldName,
+        type: 'text',
+        admin: {
+          position: 'sidebar',
+          description: 'URL path segment (e.g., "appeals" for /appeals/...)',
         },
-      ],
-    }
+        hooks: {
+          beforeValidate: [
+            // Auto-slugify the segment
+            ({ value, data }: { value?: string; data?: Record<string, unknown> }) => {
+              if (value) return slugify(String(value))
+              if (data?.name) return slugify(String(data.name))
+              return value
+            },
+          ],
+        },
+      }
+
+      // Add sortOrder field for tree ordering
+      const sortOrderField: NumberField = {
+        name: 'sortOrder',
+        type: 'number',
+        defaultValue: 0,
+        admin: {
+          hidden: true,
+        },
+      }
+
+      // Create cascade hook for folder changes
+      const cascadeHook = shouldAddHooks
+        ? createCascadeSlugUpdatesHook({
+            collections: validCollections,
+            folderSlug,
+            segmentFieldName,
+            folderFieldName,
+          })
+        : undefined
+
+      // Build the folder collection with plugin fields
+      const folderCollection = {
+        ...collection,
+        fields: [...existingFields, pathSegmentField, sortOrderField],
+        hooks: {
+          ...collection.hooks,
+          beforeChange: [
+            ...(collection.hooks?.beforeChange || []),
+            ...(cascadeHook ? [createCascadeSlugPreflightHook({
+              collections: validCollections,
+              folderSlug,
+              segmentFieldName,
+              folderFieldName,
+            })] : []),
+          ],
+          afterChange: [
+            ...(collection.hooks?.afterChange || []),
+            ...(cascadeHook ? [cascadeHook] : []),
+          ],
+        },
+      }
+
+      // Apply custom folder collection modifications if provided
+      // This allows adding org scoping, custom fields, or access control
+      if (customizeFolderCollection) {
+        return customizeFolderCollection(folderCollection as unknown as Parameters<typeof customizeFolderCollection>[0]) as typeof folderCollection
+      }
+
+      return folderCollection
+    })
 
     // Process each collection that should have folder-based slugs
     if (config.collections) {
@@ -191,10 +181,7 @@ export function pageTreePlugin(pluginOptions: PageTreePluginConfig = {}) {
         }
 
         // Enable folders on this collection
-        const updatedCollection: CollectionConfig = {
-          ...collection,
-          folders: true, // Enable Payload's folders feature
-        }
+        const updatedCollection: CollectionConfig = { ...withFolderField(collection, folderSlug) }
 
         // Add pageSegment field
         const pageSegmentField: TextField = {
@@ -336,7 +323,8 @@ export function pageTreePlugin(pluginOptions: PageTreePluginConfig = {}) {
           views: {
             ...config.admin?.components?.views,
             pageTree: {
-              Component: '@delmaredigital/payload-page-tree/rsc#PageTreeView',
+              // The admin template moved to another package in Payload 4
+              Component: `@delmaredigital/payload-page-tree/rsc${foldersAreCollections ? '/payload-4' : ''}#PageTreeView`,
               path: adminViewPath as `/${string}`,
             },
           },

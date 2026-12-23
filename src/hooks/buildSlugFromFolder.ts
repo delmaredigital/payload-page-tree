@@ -111,7 +111,8 @@ export function createBuildSlugHook(options: BuildSlugOptions): CollectionBefore
       segmentFieldName,
       pageSegment,
       doc: data,
-      operation,
+      // Payload 4 also runs this hook to validate a document without saving it
+      operation: operation === 'create' || operation === 'update' ? operation : originalDoc ? 'update' : 'create',
       buildSlug,
     })
 

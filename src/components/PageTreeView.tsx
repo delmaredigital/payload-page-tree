@@ -1,19 +1,31 @@
 import { userRead } from '../utils/readAccess.js'
-import type { AdminViewProps, Locale } from 'payload'
+import type { ComponentType, ReactNode } from 'react'
+import type { AdminViewProps, Locale, VisibleEntities } from 'payload'
 import type { FolderDocument, PageDocument } from '../types.js'
 import { PageTreeClient } from './PageTreeClient.js'
-import { DefaultTemplate } from '@payloadcms/next/templates'
 import { getVisibleEntities } from '@payloadcms/ui/shared'
 import { buildTreeStructure } from '../utils/buildTree.js'
 import { redirect } from 'next/navigation.js'
 
-type PageTreeViewProps = AdminViewProps
+export type PageTreeViewProps = AdminViewProps
 
-export async function PageTreeView({
-  initPageResult,
-  params,
-  searchParams,
-}: PageTreeViewProps) {
+/** What the view passes to Payload's admin template, which lives in a different package on each major. */
+export type AdminTemplate = ComponentType<
+  Pick<AdminViewProps, 'params' | 'searchParams'> &
+  Pick<AdminViewProps['initPageResult'], 'permissions' | 'req'> &
+  Pick<AdminViewProps['initPageResult']['req'], 'i18n' | 'payload'> & {
+    children?: ReactNode
+    locale?: Locale
+    user?: NonNullable<AdminViewProps['initPageResult']['req']['user']>
+    visibleEntities: VisibleEntities
+  }
+>
+
+/** The Page Tree view, inside the admin template of the Payload that runs it. */
+export async function renderPageTreeView(
+  { initPageResult, params, searchParams }: PageTreeViewProps,
+  DefaultTemplate: AdminTemplate,
+) {
   // Get payload instance from initPageResult
   const { req } = initPageResult
   const { payload } = req
@@ -122,6 +134,7 @@ export async function PageTreeView({
       params={params}
       payload={payload}
       permissions={initPageResult.permissions}
+      req={req}
       searchParams={searchParams}
       user={req.user ?? undefined}
       visibleEntities={visibleEntities}
@@ -170,5 +183,3 @@ export async function PageTreeView({
     </DefaultTemplate>
   )
 }
-
-export default PageTreeView

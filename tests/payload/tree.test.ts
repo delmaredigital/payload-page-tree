@@ -1,0 +1,133 @@
+/**
+ * The tree on a real Payload with a real database. `pnpm test` runs this on
+ * Payload 3, whose folders are built in, and `pnpm test:payload-4` on Payload 4,
+ * where the plugin adds the folder collection. Both must behave the same.
+ */
+import { getPayload, type CollectionConfig, type Payload, type SanitizedConfig } from 'payload'
+import { beforeAll, describe, expect, it } from 'vitest'
+import { pageTreePlugin } from '../../src/index.js'
+import { client, siteConfig } from './site.js'
+
+const onPayload4 = process.env.PAYLOAD_MAJOR === '4'
+
+let config: SanitizedConfig
+let payload: Payload
+let api: Awaited<ReturnType<typeof client>>
+
+const read = (collection: string, id: unknown) =>
+  payload.findByID({ overrideAccess: true, collection: collection as never, id: id as number, depth: 0, disableErrors: true }) as Promise<Record<string, any> | null>
+
+async function add(type: 'folder' | 'page', name: string, parentId?: number, collection?: string) {
+  const made = await api('POST', '/page-tree/create', { type, name, parentId, collection })
+  expect(made).toMatchObject({ status: 200, body: { success: true } })
+  return made.body.id as number
+}
+
+beforeAll(async () => {
+  config = await siteConfig()
+  payload = await getPayload({ config })
+  api = await client(config, payload)
+}, 60_000)
+
+describe('page tree on a real Payload', () => {
+  it('keeps the folder collection and its fields the same on both majors', () => {
+    const folders = payload.collections['payload-folders' as never] as any
+    const names = folders.config.flattenedFields.map((field: { name: string }) => field.name)
+    expect(names).toEqual(expect.arrayContaining(['name', 'folder', 'folderType', 'pathSegment', 'sortOrder']))
+    const page = payload.collections['pages' as never] as any
+    expect(page.config.flattenedFields.find((field: { name: string }) => field.name === 'folder')).toMatchObject({ relationTo: 'payload-folders', type: 'relationship' })
+    expect(config.admin.components.views!.pageTree).toMatchObject({
+      Component: `@delmaredigital/payload-page-tree/rsc${onPayload4 ? '/payload-4' : ''}#PageTreeView`,
+    })
+  })
+
+  it('builds slugs from folders, and follows a rename or move only when asked', async () => {
+    const services = await add('folder', 'Services')
+    const legal = await add('folder', 'Legal', services)
+    const page = await add('page', 'Appeals', legal)
+    const post = await add('page', 'News', legal, 'posts')
+    expect(await read('pages', page)).toMatchObject({ slug: 'services/legal/appeals', folder: legal, pageSegment: 'appeals' })
+    expect(await read('posts', post)).toMatchObject({ slug: 'services/legal/news' })
+
+    expect((await api('POST', '/page-tree/rename', { type: 'folder', id: String(legal), name: 'Law' })).status).toBe(200)
+    expect(await read('pages', page)).toMatchObject({ slug: 'services/legal/appeals' })
+
+    expect((await api('GET', `/page-tree/folder-impact?folderId=${services}`)).body).toMatchObject({ childPageCount: 2 })
+    expect(await api('POST', '/page-tree/edit-url', { type: 'folder', id: String(services), segment: 'work', updateSlugs: true })).toMatchObject({ status: 200 })
+    expect(await read('pages', page)).toMatchObject({ slug: 'work/legal/appeals', slugHistory: [{ slug: 'services/legal/appeals', reason: 'edit-url' }] })
+    expect(await read('posts', post)).toMatchObject({ slug: 'work/legal/news' })
+
+    expect((await api('POST', '/page-tree/move', { type: 'folder', id: String(legal), newParentId: null, newIndex: 0, updateSlugs: true })).status).toBe(200)
+    expect(await read('pages', page)).toMatchObject({ slug: 'legal/appeals' })
+    expect((await api('POST', '/page-tree/move', { type: 'page', collection: 'pages', id: String(page), newParentId: services, newIndex: 0, updateSlugs: false })).status).toBe(200)
+    expect(await read('pages', page)).toMatchObject({ folder: services, slug: 'legal/appeals' })
+  })
+
+  it('duplicates, publishes, reorders and deletes', async () => {
+    const folder = await add('folder', 'Library')
+    const inner = await add('folder', 'Archive', folder)
+    const page = await add('page', 'Guide', inner)
+    const copy = await api('POST', `/page-tree/duplicate?id=${page}&collection=pages`)
+    expect(copy.status).toBe(200)
+    expect((await read('pages', copy.body.id))!.slug).toMatch(/^library\/archive\/guide-/)
+    expect((await api('POST', '/page-tree/status', { id: String(page), collection: 'pages', status: 'published' })).status).toBe(200)
+    expect(await read('pages', page)).toMatchObject({ _status: 'published', slug: 'library/archive/guide' })
+    expect((await api('POST', '/page-tree/reorder', { type: 'folder', items: [{ id: String(inner), sortOrder: 7 }] })).status).toBe(200)
+    expect(await read('payload-folders', inner)).toMatchObject({ sortOrder: 7, folder })
+
+    const gone = await api('DELETE', `/page-tree/delete?type=folder&id=${folder}&deleteChildren=true`)
+    expect(gone.status).toBe(200)
+    expect(await read('payload-folders', inner)).toBeNull()
+    expect(await read('pages', page)).toBeNull()
+  })
+
+  it('never leaves folders in a loop', async () => {
+    const outer = await add('folder', 'Outer')
+    const inner = await add('folder', 'Inner', outer)
+    // Payload 4 refuses the move; Payload 3 allows it and moves the inner folder up.
+    const moved = await api('PATCH', `/payload-folders/${outer}`, { folder: inner })
+    expect(moved.status).toBe(onPayload4 ? 400 : 200)
+    const parents = [(await read('payload-folders', outer))!.folder ?? null, (await read('payload-folders', inner))!.folder ?? null]
+    expect(parents).toEqual(onPayload4 ? [null, outer] : [inner, null])
+  })
+
+  it('limits folders and pages to the people who may use them', async () => {
+    const folder = await add('folder', 'Private')
+    const page = await add('page', 'Plan', folder)
+    await payload.update({ overrideAccess: true, collection: 'pages' as never, id: page, data: { secret: true } as never })
+    expect((await api('GET', '/payload-folders', undefined, null)).status).toBe(403)
+    // Payload 3 only refuses other sign-in collections in its later releases.
+    if (onPayload4) expect((await api('GET', '/payload-folders', undefined, 'member')).status).toBe(403)
+    expect((await api('GET', '/payload-folders?limit=1000&sort=name', undefined, 'reader')).status).toBe(200)
+    const refused = await api('POST', '/page-tree/edit-url', { type: 'folder', id: String(folder), segment: 'open', updateSlugs: true }, 'reader')
+    expect(refused.status).toBeGreaterThanOrEqual(400)
+    expect(await read('payload-folders', folder)).toMatchObject({ pathSegment: 'private' })
+    expect(await read('pages', page)).toMatchObject({ slug: 'private/plan' })
+  })
+})
+
+describe.runIf(onPayload4)('folders on Payload 4', () => {
+  it('refuses to start without folder overrides that Payload 4 would ignore', async () => {
+    const pages: CollectionConfig = { slug: 'pages', fields: [] }
+    const folders = { collectionOverrides: [({ collection }: { collection: unknown }) => collection] }
+    expect(() => pageTreePlugin()({ collections: [pages], folders } as never)).toThrow('customizeFolderCollection')
+  })
+
+  it("extends the site's own folder collection, if it keeps the parent in `folder`", () => {
+    const own = (parentFieldName?: string): CollectionConfig =>
+      ({ slug: 'payload-folders', fields: [{ name: 'name', type: 'text' }], folders: parentFieldName ? { parentFieldName } : true }) as never
+    const build = (folder: CollectionConfig) =>
+      pageTreePlugin()({ collections: [{ slug: 'pages', fields: [], folders: true } as never, folder] } as never).collections!
+    const [pages, folder, ...others] = build(own('folder'))
+    expect(others).toEqual([])
+    expect(folder.fields.map((field) => 'name' in field && field.name)).toEqual(['name', 'pathSegment', 'sortOrder'])
+    expect(pages).not.toHaveProperty('folders')
+    expect(() => build(own())).toThrow("parentFieldName: 'folder'")
+  })
+
+  it('passes the folder collection through customizeFolderCollection', () => {
+    const { collections } = pageTreePlugin({ customizeFolderCollection: (collection) => ({ ...collection, access: { read: () => false } }) as never })(
+      { collections: [{ slug: 'pages', fields: [] }] } as never)
+    expect(collections!.find(({ slug }) => slug === 'payload-folders')!.access).toEqual({ read: expect.any(Function) })
+  })
+})
