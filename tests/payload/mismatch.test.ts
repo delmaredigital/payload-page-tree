@@ -6,6 +6,7 @@
 import { existsSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { sqliteAdapter } from '@payloadcms/db-sqlite'
 import { getPayload } from 'payload'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -26,7 +27,7 @@ it('stops before the database is touched when the plugin loaded another Payload 
   }))
   const { siteConfig } = await import('./site.js')
   const file = join(mkdtempSync(join(tmpdir(), 'page-tree-mismatch-')), 'site.db')
-  const config = await siteConfig({ url: `file:${file}` })
+  const config = await siteConfig({ db: sqliteAdapter({ client: { url: `file:${file}` } }) })
   const outcome = await getPayload({ config, key: 'mismatch' }).then(() => 'started', String)
   expect(outcome).toContain('another version of Payload')
   expect(existsSync(file)).toBe(false)

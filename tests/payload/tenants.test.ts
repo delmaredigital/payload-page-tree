@@ -6,12 +6,11 @@ import { client, siteConfig } from './site.js'
 
 const tenants = (collections: Record<string, object>) =>
   multiTenantPlugin({ tenantsSlug: 'tenants', collections: collections as never, userHasAccessToAllTenants: () => false }) as Plugin
-// `name`: Payload does not push a schema twice in one process, so each site needs its own.
-const site = (name: string, plugins: (tree: Plugin) => Plugin[]) =>
-  siteConfig({ plugins, collections: [{ slug: 'tenants', dbName: name, fields: [{ name: 'name', type: 'text' }] }] })
+const site = (plugins: (tree: Plugin) => Plugin[]) =>
+  siteConfig({ plugins, collections: [{ slug: 'tenants', fields: [{ name: 'name', type: 'text' }] }] })
 
 const isolates = async (key: string, plugins: (tree: Plugin) => Plugin[]) => {
-  const config = await site(key, plugins)
+  const config = await site(plugins)
   const payload = await getPayload({ config, key })
   const api = await client(config, payload, key)
   const make = (collection: string, data: object) =>
@@ -32,7 +31,7 @@ it.runIf(process.env.PAYLOAD_MAJOR !== '4')('does so in either order on Payload 
   isolates('tenants_first', (tree) => [tenants(both), tree]), 60_000)
 
 it.runIf(process.env.PAYLOAD_MAJOR === '4')('refuses the order that leaves folders open to every tenant on Payload 4', async () => {
-  const build = (collections: Record<string, object>) => site('refused', (tree) => [tenants(collections), tree]).then(() => 'built', String)
+  const build = (collections: Record<string, object>) => site((tree) => [tenants(collections), tree]).then(() => 'built', String)
   expect(await build(both)).toContain('after pageTreePlugin()')
   // A site may share its folders between tenants on purpose.
   expect(await build({ pages: {} })).toBe('built')

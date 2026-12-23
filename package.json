@@ -43,6 +43,7 @@
     "prepublishOnly": "pnpm build",
     "test": "vitest run",
     "test:payload-4": "PAYLOAD_MAJOR=4 PAYLOAD_DISABLE_DEPENDENCY_CHECKER=true vitest run",
+    "test:postgres": "sh scripts/test-postgres.sh",
     "typecheck": "tsc --noEmit --emitDeclarationOnly false",
     "typecheck:payload-4": "tsc -p tsconfig.payload-4.json",
     "test:watch": "vitest"
@@ -67,6 +68,7 @@
     "sonner": "^2.0.7"
   },
   "devDependencies": {
+    "@payloadcms/db-postgres": "^3.90.0",
     "@payloadcms/db-sqlite": "^3.90.0",
     "@payloadcms/next": "^3.90.0",
     "@payloadcms/plugin-multi-tenant": "^3.90.0",

@@ -31,6 +31,7 @@ beforeAll(async () => {
 
 describe('page tree on a real Payload', () => {
   it('keeps the folder collection and its fields the same on both majors', () => {
+    expect(payload.db.name).toBe(process.env.POSTGRES_URL ? 'postgres' : 'sqlite')
     const folders = payload.collections['payload-folders' as never] as any
     const names = folders.config.flattenedFields.map((field: { name: string }) => field.name)
     expect(names).toEqual(expect.arrayContaining(['name', 'folder', 'folderType', 'pathSegment', 'sortOrder']))

@@ -1,12 +1,12 @@
-import { sqliteAdapter } from '@payloadcms/db-sqlite'
 import { buildConfig, handleEndpoints, type CollectionConfig, type Config, type Payload, type Plugin, type SanitizedConfig } from 'payload'
+import { testDatabase } from '../database.js'
 import { pageTreePlugin, type PageTreePluginConfig } from '../../src/index.js'
 
 export type Role = 'editor' | 'reader'
 
 /** A small site with the plugin on it. The same config runs on Payload 3 and on Payload 4. */
-export function siteConfig({ url = ':memory:', plugin = {}, collections = [], localization, plugins = (tree) => [tree] }: {
-  url?: string
+export async function siteConfig({ db, plugin = {}, collections = [], localization, plugins = (tree) => [tree] }: {
+  db?: Config['db']
   plugin?: PageTreePluginConfig
   collections?: CollectionConfig[]
   localization?: Config['localization']
@@ -17,7 +17,7 @@ export function siteConfig({ url = ':memory:', plugin = {}, collections = [], lo
     secret: 'page-tree-test-secret',
     telemetry: false,
     typescript: { autoGenerate: false },
-    db: sqliteAdapter({ client: { url } }),
+    db: db ?? (await testDatabase()),
     admin: { user: 'users' },
     ...(localization ? { localization } : {}),
     collections: [
