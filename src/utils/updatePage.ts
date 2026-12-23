@@ -1,5 +1,5 @@
 import { appendVersionToQueryKey, commitTransaction, deepCopyObjectSimple, Forbidden, initTransaction, killTransaction } from 'payload'
-import type { CollectionSlug, PayloadRequest, TypeWithID, TypeWithVersion, Where } from 'payload'
+import type { CollectionSlug, PayloadRequest, TypedLocale, TypeWithID, TypeWithVersion, Where } from 'payload'
 
 type Data = Record<string, unknown>
 /** Payload keeps one status per page, or one per language. */
@@ -44,8 +44,11 @@ export async function updatePage(req: PayloadRequest, { collection: slug, id, da
   const { db } = req.payload
   const collection = slug as CollectionSlug
   const config = req.payload.collections[slug]?.config
+  // Saving "all" languages would also set the status of all of them.
+  const { localization } = req.payload.config ?? {}
+  const locale = req.locale === 'all' && localization ? localization.defaultLocale : req.locale
   const save = async (base: 'live' | 'newest', { draft = false, autosave = false, liveSlug }: { draft?: boolean; autosave?: boolean; liveSlug?: unknown } = {}) => {
-    const { locale } = req
+    const requested = req.locale
     try {
       await req.payload.update({
         collection,
@@ -55,12 +58,11 @@ export async function updatePage(req: PayloadRequest, { collection: slug, id, da
         // Always set: Payload keeps the context of one update for the next one on the same request
         context: { ...context, livePage: { id, slug: liveSlug } },
         ...(trash ? { trash } : {}),
-        // Saving "all" languages would also set the status of all of them.
-        ...(locale === 'all' && req.payload.config.localization ? { locale: req.payload.config.localization.defaultLocale } : {}),
+        ...(locale !== requested ? { locale: locale as TypedLocale } : {}),
         ...access,
       })
     } finally {
-      req.locale = locale
+      req.locale = requested
     }
   }
 
@@ -72,14 +74,15 @@ export async function updatePage(req: PayloadRequest, { collection: slug, id, da
   const inTransaction = Boolean(req.transactionID)
 
   // Below, the versions are read and marked directly, as Payload itself does. Access is checked by both saves.
-  const findVersions = async (...where: Where[]) => {
+  const findVersions = async (where: Where, language?: string) => {
     const { docs } = await db.findVersions<Version['version']>({
       collection,
       limit: 0,
+      ...(language ? { locale: language } : {}),
       pagination: false,
       req,
       sort: '-updatedAt',
-      where: { and: [{ parent: { equals: id } }, ...where] },
+      where: { and: [{ parent: { equals: id } }, where] },
     })
     return docs as Version[]
   }
@@ -121,7 +124,9 @@ export async function updatePage(req: PayloadRequest, { collection: slug, id, da
     } else {
       // Where the rules do not allow the draft, Payload would save a copy of the live page over it.
       const allowed = access.overrideAccess || (await config.access.update({ id, data: typeof data === 'function' ? {} : data, req }))
-      if (!allowed || (typeof allowed === 'object' && !(await findVersions({ id: { equals: draft.id } }, appendVersionToQueryKey(allowed))).length)) {
+      // A rule can name a localized field, such as the status on Payload 4. Without the language it would match any page.
+      const theirs = typeof allowed !== 'object' || (await findVersions({ and: [{ id: { equals: draft.id } }, appendVersionToQueryKey(allowed)] }, locale ?? undefined)).length
+      if (!allowed || !theirs) {
         throw new Forbidden(req.t)
       }
 
