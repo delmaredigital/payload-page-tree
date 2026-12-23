@@ -155,6 +155,7 @@ export async function renderPageTreeView(
             style={{
               fontSize: '24px',
               fontWeight: 600,
+              lineHeight: 1.25,
               color: 'var(--theme-elevation-800)',
               margin: 0,
             }}
@@ -176,6 +177,7 @@ export async function renderPageTreeView(
           treeData={treeData}
           collections={collections}
           selectedCollection={validSelectedCollection}
+          locale={payload.config.localization ? req.locale ?? undefined : undefined}
           adminRoute={adminRoute}
           puckEnabled={puckEnabled}
         />

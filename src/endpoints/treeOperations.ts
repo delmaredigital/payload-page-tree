@@ -620,6 +620,17 @@ export function createDuplicateHandler(options: TreeEndpointOptions): PayloadHan
 }
 
 /**
+ * Payload 4 publishes a page in every language only when each has what it needs, such as a
+ * translated title. Its own message names the field, but not always the language.
+ */
+function incompleteLanguages(error: unknown): string | undefined {
+  const errors = (error as { data?: { errors?: { label?: unknown; locale?: string; path: string }[] } } | null)?.data?.errors
+  if (!Array.isArray(errors) || !errors.some(({ locale }) => locale)) return
+  const fields = errors.map(({ label, locale, path }) => `${typeof label === 'string' ? label : path}${locale ? ` (${locale})` : ''}`)
+  return `The page was not published, because it is not complete in every language: ${fields.join(', ')}. Complete it, or open the page to publish one language.`
+}
+
+/**
  * Update page status (publish/unpublish)
  */
 export function createStatusHandler(options: TreeEndpointOptions): PayloadHandler {
@@ -633,10 +644,12 @@ export function createStatusHandler(options: TreeEndpointOptions): PayloadHandle
         return Response.json({ error: 'Missing required fields: id, collection, status' }, { status: 400 })
       }
 
-      await requireReadableTarget(req, body.collection, body.id)
+      // The ID as it is stored: Payload 4 compares it, and takes the page for another one with the same
+      // address when a number comes in as text.
+      const { id } = (await requireReadableTarget(req, body.collection, body.id)) as { id: string | number }
       await updateReadableTarget(() => req.payload.update({
         collection: body.collection as CollectionSlug,
-        id: body.id,
+        id,
         data: { _status: body.status },
         // With localized fields, Payload 4 keeps a status per language. The tree shows
         // and changes one status for the whole page, as on Payload 3.
@@ -646,6 +659,8 @@ export function createStatusHandler(options: TreeEndpointOptions): PayloadHandle
 
       return Response.json({ success: true })
     } catch (error) {
+      const incomplete = incompleteLanguages(error)
+      if (incomplete) return Response.json({ error: incomplete }, { status: 400 })
       console.error('[payload-page-tree] Status update error:', error)
       return failure(error, 'Status update failed')
     }

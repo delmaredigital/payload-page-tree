@@ -24,6 +24,8 @@ interface PageTreeClientProps {
   treeData: TreeNodeType[]
   collections: string[]
   selectedCollection: string
+  /** The language the names are shown in. A new name is saved in it. */
+  locale?: string
   adminRoute: string
   puckEnabled?: boolean
   /**
@@ -204,7 +206,7 @@ function sortTreeData(nodes: TreeNodeType[], sortOption: SortOption): TreeNodeTy
     .sort(compare)
 }
 
-export function PageTreeClient({ treeData, collections, selectedCollection, adminRoute, puckEnabled = false, getEditUrl }: PageTreeClientProps) {
+export function PageTreeClient({ treeData, collections, selectedCollection, adminRoute, puckEnabled = false, getEditUrl, locale }: PageTreeClientProps) {
   // The tree as the server has it, and the moves it has not answered yet. A move that fails only
   // has to leave the list: those made before and after it stay.
   const [saved, setSaved] = useState(treeData)
@@ -670,7 +672,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
       setSaved((current) => updateNodeInTree(current, node.id, { name: newName }))
 
       try {
-        await apiCall('/page-tree/rename', {
+        await apiCall(`/page-tree/rename${locale ? `?locale=${encodeURIComponent(locale)}` : ''}`, {
           method: 'POST',
           body: JSON.stringify({
             type: node.type,
@@ -687,7 +689,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
         toast.error(message)
       }
     },
-    [apiCall],
+    [apiCall, locale],
   )
 
   // Handle rename — display field only, no slug impact

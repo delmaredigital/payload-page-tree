@@ -83,6 +83,16 @@ it('sends the page collection through the drag-and-drop move callback', async ()
   expect(JSON.parse(init.body as string)).toMatchObject({ type: 'page', id: '1', collection: 'posts', newIndex: 2 })
 })
 
+it.each([['es', '/api/page-tree/rename?locale=es'], [undefined, '/api/page-tree/rename']])('saves a new name in the language the tree shows (%s)', async (locale, expected) => {
+  const node: TreeNode = { id: 'posts-1', rawId: '1', type: 'page', collection: 'posts', name: 'Name', children: [], pageCount: 0, sortOrder: 0, folderId: null }
+  const fetch = vi.fn(async () => Response.json({ success: true }))
+  vi.stubGlobal('fetch', fetch)
+  const root = PageTreeClient({ treeData: [node], collections: ['posts'], selectedCollection: 'posts', adminRoute: '/admin', locale })
+  await findElement(root, Tree).props.onRename({ id: node.id, name: 'New name' })
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+  expect((fetch.mock.calls[0] as unknown as [string])[0]).toBe(expected)
+})
+
 /** A folder with a few pages, and what the tree shows of them after each change. */
 function pagesOf(names: string[], fetch: (...args: any[]) => Promise<Response>) {
   vi.stubGlobal('fetch', fetch)
