@@ -1,6 +1,7 @@
 import { appendVersionToQueryKey, commitTransaction, deepCopyObjectSimple, Forbidden, initTransaction, killTransaction } from 'payload'
 import type { CollectionSlug, PayloadRequest, TypedLocale, TypeWithID, TypeWithVersion, Where } from 'payload'
 import { foldersAreCollections } from '../folders.js'
+import { holdPage } from './holdPage.js'
 
 type Data = Record<string, unknown>
 /** Payload keeps one status per page, or one per language. */
@@ -103,14 +104,7 @@ export async function updatePage(req: PayloadRequest, { collection: slug, id, da
     const asked = Date.now()
     // Changes to one page take turns: a second one waits here until the first is
     // saved. Without a transaction there is nothing to hold the page with.
-    if (inTransaction && config.timestamps !== false) {
-      await db.updateOne({ collection, id, data: { updatedAt: new Date().toISOString() }, req })
-      // The same page again, whole. On Postgres this also keeps editors from adding a version until
-      // we are done, which the write above does not. It has to be whole: a write that names one
-      // array or block field empties the ones it leaves out.
-      const held = await findLive()
-      if (held) await db.updateOne({ collection, id, data: held, req })
-    }
+    if (inTransaction) await holdPage(req, slug, id)
     const live = await findLive()
     let [draft] = await findLatest()
     // The new versions get the time of this request, not the time they were saved. What an

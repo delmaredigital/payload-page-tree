@@ -1,0 +1,39 @@
+import type { PayloadRequest } from 'payload'
+
+/** What Payload's Postgres adapters add to the database, on Payload 3 and 4. */
+interface Postgres {
+  name: string
+  execute?: (args: { db: unknown; raw: string }) => Promise<unknown>
+  schemaName?: string
+  sessions?: Record<string | number, { db: unknown } | undefined>
+  tableNameMap?: Map<string, string>
+}
+
+/** The adapters look tables up by the slug in snake case, as the `to-snake-case` package writes it. */
+function snakeCase(slug: string): string {
+  if (/[\s_.:-]/.test(slug)) return slug.replace(/[\W_]+(.|$)/g, (_, next: string) => (next ? `_${next}` : '')).toLowerCase()
+  if (!/[a-z][A-Z]|[A-Z][a-z]/.test(slug)) return slug.toLowerCase()
+  return slug.replace(/(.)([A-Z]+)/g, (_, before: string, capitals: string) => `${before}_${capitals.toLowerCase().split('').join('_')}`).toLowerCase()
+}
+
+const quoteName = (name: string) => `"${name.replaceAll('"', '""')}"`
+/** As `escapeLiteral` in node-postgres. */
+const quoteValue = (value: string) => `${value.includes('\\') ? 'E' : ''}'${value.replaceAll('\\', '\\\\').replaceAll("'", "''")}'`
+
+/**
+ * Hold a page until the transaction of this request ends. Others who want to hold
+ * it, change it or add a version to it wait; they can still read it.
+ *
+ * Only Postgres needs this. SQLite lets one transaction write at a time, and MongoDB
+ * refuses the second of two transactions that change one document. The row is locked
+ * and not written: before Payload 3.48 an update of one column emptied every array
+ * and block field of the page.
+ */
+export async function holdPage(req: PayloadRequest, collection: string, id: string | number): Promise<void> {
+  const db = req.payload.db as unknown as Postgres
+  const session = db.sessions?.[(await req.transactionID)!]
+  const table = db.tableNameMap?.get(snakeCase(collection))
+  if (db.name !== 'postgres' || !db.execute || !session || !table) return
+  const from = [db.schemaName, table].filter((name) => name !== undefined).map((name) => quoteName(name!)).join('.')
+  await db.execute({ db: session.db, raw: `select 1 from ${from} where "id" = ${quoteValue(String(id))} for update` })
+}

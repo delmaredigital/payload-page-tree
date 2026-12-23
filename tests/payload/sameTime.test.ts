@@ -7,7 +7,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { client, siteConfig } from './site.js'
 
 type Doc = Record<string, any>
-const stories = 'stories' as never
+const stories = 'newsStories' as never
 let payload: Payload
 let api: Awaited<ReturnType<typeof client>>
 let whileSaving: ((doc: Doc) => Promise<unknown> | undefined) | undefined
@@ -15,12 +15,16 @@ let whileSaving: ((doc: Doc) => Promise<unknown> | undefined) | undefined
 describe.runIf(process.env.POSTGRES_URL)('changes at the same time', () => {
   beforeAll(async () => {
     const config = await siteConfig({
-      plugin: { collections: ['stories'] },
+      plugin: { collections: ['newsStories', 'quotes'] },
       collections: [{
-        slug: 'stories',
+        slug: 'newsStories',
         versions: { drafts: { autosave: true } },
         hooks: { beforeChange: [async ({ data, originalDoc }) => { await whileSaving?.({ ...originalDoc, ...data }); return data }] },
         fields: [{ name: 'title', type: 'text' }, { name: 'slug', type: 'text' }, { name: 'body', type: 'text' }, { name: 'rows', type: 'array', fields: [{ name: 'label', type: 'text' }] }],
+      }, {
+        slug: 'quotes',
+        versions: { drafts: true },
+        fields: [{ name: 'id', type: 'text', required: true }, { name: 'title', type: 'text' }, { name: 'slug', type: 'text' }],
       }],
     })
     payload = await getPayload({ config, key: 'same-time' })
@@ -43,7 +47,7 @@ describe.runIf(process.env.POSTGRES_URL)('changes at the same time', () => {
     }
     return { live: await read(false), newest: await read(true) }
   }
-  const reorder = (id: number, sortOrder: number) => api('POST', '/page-tree/reorder', { type: 'page', collection: 'stories', items: [{ id: String(id), sortOrder }] })
+  const reorder = (id: number, sortOrder: number) => api('POST', '/page-tree/reorder', { type: 'page', collection: 'newsStories', items: [{ id: String(id), sortOrder }] })
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
   it.each(['by hand', 'automatically'] as const)('keeps the page live and the draft a draft, saved %s, when two changes overlap', async (saved) => {
@@ -51,7 +55,7 @@ describe.runIf(process.env.POSTGRES_URL)('changes at the same time', () => {
       const id = await add(saved)
       const first = reorder(id, 1)
       await wait(gap)
-      const results = await Promise.all([first, api('POST', '/page-tree/rename', { type: 'page', collection: 'stories', id: String(id), name: 'New name' })])
+      const results = await Promise.all([first, api('POST', '/page-tree/rename', { type: 'page', collection: 'newsStories', id: String(id), name: 'New name' })])
       expect(results.map(({ status }) => status)).toEqual([200, 200])
       // Neither change is lost either
       expect(await look(id)).toEqual({
@@ -88,6 +92,14 @@ describe.runIf(process.env.POSTGRES_URL)('changes at the same time', () => {
       expect((docs as Doc[]).map(({ version }) => version.body)).toContain('Typed')
     }
   }, 60_000)
+
+  it('takes any text for an ID', async () => {
+    for (const id of ["o'brien", "back\\'slash\\", "'; drop table quotes; --"]) {
+      await payload.create({ overrideAccess: true, collection: 'quotes' as never, data: { id, title: 'Quote', _status: 'published' } as never })
+      expect(await api('POST', '/page-tree/reorder', { type: 'page', collection: 'quotes', items: [{ id, sortOrder: 4 }] })).toMatchObject({ status: 200 })
+      expect(await payload.findByID({ overrideAccess: true, collection: 'quotes' as never, id })).toMatchObject({ id, sortOrder: 4 })
+    }
+  })
 
   it.each(['live', 'draft'])('keeps what an editor saves while the tree saves the %s page', async (saving) => {
     const id = await add('automatically')
