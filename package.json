@@ -69,22 +69,23 @@
     "sonner": "^2.0.7"
   },
   "devDependencies": {
-    "@payloadcms/db-mongodb": "^3.90.0",
-    "@payloadcms/db-postgres": "^3.90.0",
-    "@payloadcms/db-sqlite": "^3.90.0",
-    "@payloadcms/next": "^3.90.0",
-    "@payloadcms/plugin-multi-tenant": "^3.90.0",
-    "@payloadcms/ui": "^3.90.0",
-    "@swc/cli": "^0.6.0",
-    "@swc/core": "^1.15.18",
-    "@types/node": "^24.11.0",
-    "@types/react": "^19.2.14",
+    "@payloadcms/db-mongodb": "^3.97.0",
+    "@payloadcms/db-postgres": "^3.97.0",
+    "@payloadcms/db-sqlite": "^3.97.0",
+    "@payloadcms/next": "^3.97.0",
+    "@payloadcms/plugin-multi-tenant": "^3.97.0",
+    "@payloadcms/ui": "^3.97.0",
+    "@swc/cli": "^0.8.2",
+    "@swc/core": "^1.16.32",
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.3.4",
     "copyfiles": "^2.4.1",
-    "next": "^16.3.3",
-    "payload": "^3.90.0",
-    "react": "^19.2.4",
+    "next": "^16.5.3",
+    "payload": "^3.97.0",
+    "react": "^19.3.1",
     "typescript": "^5.9.3",
-    "vitest": "^3.2.7"
+    "vite": "^7.3.8",
+    "vitest": "^4.1.12"
   },
   "keywords": [
     "payload",
@@ -112,5 +113,12 @@
   "bugs": {
     "url": "https://github.com/delmaredigital/payload-page-tree/issues"
   },
-  "homepage": "https://plugins.delmaredigital.com/page-tree"
+  "homepage": "https://plugins.delmaredigital.com/page-tree",
+  "pnpm": {
+    "overrides": {
+      "dompurify@<3.5.0": "^3.5.0",
+      "esbuild@<=0.24.2": "^0.25.0",
+      "minimatch@>=7.0.0 <11.0.8": "^11.0.8"
+    }
+  }
 }
