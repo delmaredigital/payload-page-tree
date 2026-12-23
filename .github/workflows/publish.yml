@@ -30,6 +30,11 @@ jobs:
 
       - run: pnpm test
 
+      # The runner brings Postgres along, but does not put its tools on the path
+      - run: ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1 >> "$GITHUB_PATH"
+
+      - run: pnpm test:postgres
+
       - run: pnpm build
 
       - run: npm publish --access public
