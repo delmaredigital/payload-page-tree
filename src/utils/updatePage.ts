@@ -1,5 +1,6 @@
 import { appendVersionToQueryKey, commitTransaction, deepCopyObjectSimple, Forbidden, initTransaction, killTransaction } from 'payload'
 import type { CollectionSlug, PayloadRequest, TypeWithID, TypeWithVersion, Where } from 'payload'
+import { foldersAreCollections } from '../folders.js'
 
 type Data = Record<string, unknown>
 /** Payload keeps one status per page, or one per language. */
@@ -23,10 +24,15 @@ interface PageUpdate {
 
 /**
  * Whether a page is live, in some language, while its newest version is a draft.
- * With a status per language the draft may be in another language: it can also
- * hold changes to fields that all languages share.
+ *
+ * With a status per language, Payload 4 marks every language a draft when a field
+ * changes that all of them share. Payload 3, where this is an experiment, marks only
+ * the language of the editor, so there a draft in any language counts.
  */
 function hasNewerDraft(live: Status, newest: Status): boolean {
+  if (foldersAreCollections && live && newest && typeof live === 'object' && typeof newest === 'object') {
+    return Object.keys(live).some((locale) => live[locale] === 'published' && newest[locale] === 'draft')
+  }
   const has = (status: Status, value: string) =>
     status && typeof status === 'object' ? Object.values(status).includes(value) : status === value
   return has(live, 'published') && has(newest, 'draft')
@@ -120,7 +126,8 @@ export async function updatePage(req: PayloadRequest, { collection: slug, id, da
       await dateNewVersions()
     } else {
       // Where the rules do not allow the draft, Payload would save a copy of the live page over it.
-      const allowed = access.overrideAccess || (await config.access.update({ id, data: typeof data === 'function' ? {} : data, req }))
+      const args = { id, slug: collection, data: typeof data === 'function' ? {} : data, req }
+      const allowed = access.overrideAccess || (await config.access.update(args))
       if (!allowed || (typeof allowed === 'object' && !(await findVersions({ id: { equals: draft.id } }, appendVersionToQueryKey(allowed))).length)) {
         throw new Forbidden(req.t)
       }
