@@ -1,6 +1,6 @@
 import { commitTransaction, initTransaction, killTransaction } from 'payload'
 import type { PayloadHandler, CollectionSlug, PayloadRequest } from 'payload'
-import type { MovePayload, ReorderPayload, CreatePayload, BuildSlugFn, SlugHistoryEntry } from '../types.js'
+import type { MovePayload, ReorderPayload, CreatePayload, BuildSlugFn, FolderDocument, SlugHistoryEntry } from '../types.js'
 import { trustedRead, userRead } from '../utils/readAccess.js'
 import { slugify } from '../utils/getFolderPath.js'
 import { updatePage } from '../utils/updatePage.js'
@@ -82,7 +82,7 @@ async function requireReadableFolder(req: PayloadRequest, folderSlug: string, id
 
 async function requireReadableOr404(req: PayloadRequest, collection: string, id: string | number, message: string) {
   try {
-    await requireReadableTarget(req, collection, id)
+    return await requireReadableTarget(req, collection, id)
   } catch (error) {
     if (operationErrorStatus(error) === 500) throw error
     throw Object.assign(new Error(message), { status: 404 })
@@ -247,7 +247,7 @@ export function createCreateHandler(options: TreeEndpointOptions): PayloadHandle
       const { type, name, parentId, collection: targetCollection } = body
       const baseSegment = slugifyName(name)
       // The trusted segment probe below must not reveal what a hidden parent contains.
-      if (parentId) await requireReadableFolder(req, folderSlug, parentId)
+      const parent = parentId ? (await requireReadableFolder(req, folderSlug, parentId)) as unknown as FolderDocument : null
 
       if (type === 'folder') {
         const pathSegment = await findAvailableSegment({
@@ -269,6 +269,8 @@ export function createCreateHandler(options: TreeEndpointOptions): PayloadHandle
             [segmentFieldName ?? 'pathSegment']: pathSegment,
             folder: parentId || null,
             sortOrder: 0,
+            // Payload refuses a folder that allows more collections than its parent
+            ...(parent?.folderType?.length ? { folderType: parent.folderType } : {}),
           },
           ...userRead(req),
         })
