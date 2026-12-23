@@ -10,7 +10,14 @@ permissions:
   contents: write
 
 jobs:
+  # A tag publishes nothing unless every check passes on Payload 3 and Payload 4.
+  ci:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
   publish:
+    needs: ci
     runs-on: ubuntu-latest
     environment: npm
     steps:
@@ -27,8 +34,6 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
 
       - run: pnpm install --frozen-lockfile
-
-      - run: pnpm test
 
       - run: pnpm build
 
