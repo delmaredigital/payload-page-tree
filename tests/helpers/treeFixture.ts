@@ -32,7 +32,10 @@ export function treeFixture(customFields = false) {
       if (field === 'and') return clause.every((part: any) => matches(row, part))
       if (field === 'or') return clause.some((part: any) => matches(row, part))
       return Object.entries(clause).every(([op, value]) => {
-        const actual = row[field] ?? null
+        // `array.field` looks inside an array; SQL databases refuse a query on the array itself
+        const [name, inner] = field.split('.')
+        if (Array.isArray(row[name]) && !inner) throw new Error('Cannot find field for path at undefined')
+        const actual = (inner ? row[name]?.find((item: any) => item[inner] != null)?.[inner] : row[name]) ?? null
         if (op === 'equals') return actual === value
         if (op === 'not_equals') return actual !== value
         if (op === 'exists') return (actual !== null) === value
