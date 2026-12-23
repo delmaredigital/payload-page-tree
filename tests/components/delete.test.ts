@@ -78,12 +78,12 @@ it('sends the page collection through the drag-and-drop move callback', async ()
   expect(JSON.parse(init.body as string)).toMatchObject({ type: 'page', id: '1', collection: 'posts', newIndex: 2 })
 })
 
-/** Two pages in the root of the tree, and what the tree shows of them after each change. */
-function twoPages(fetch: () => Promise<Response>) {
+/** A folder with a few pages, and what the tree shows of them after each change. */
+function pagesOf(names: string[], fetch: (...args: any[]) => Promise<Response>) {
   vi.stubGlobal('fetch', fetch)
   vi.spyOn(console, 'error').mockImplementation(() => {})
   const page = (id: string): TreeNode => ({ id: `pages-${id}`, rawId: id, type: 'page', collection: 'pages', name: id, children: [], pageCount: 0, sortOrder: 0, folderId: 'folder-1' })
-  const treeData: TreeNode[] = [{ id: 'folder-1', rawId: '1', type: 'folder', name: 'Folder', pageCount: 2, sortOrder: 0, folderId: null, children: [page('a'), page('b')] }]
+  const treeData: TreeNode[] = [{ id: 'folder-1', rawId: '1', type: 'folder', name: 'Folder', pageCount: names.length, sortOrder: 0, folderId: null, children: names.map(page) }]
   const tree = () => {
     hooks.index = 0
     return findElement(PageTreeClient({ treeData, collections: ['pages'], selectedCollection: 'pages', adminRoute: '/admin' }), Tree).props
@@ -93,7 +93,7 @@ function twoPages(fetch: () => Promise<Response>) {
 
 it('shows a move at once, and puts the page back where it was when the server refuses it', async () => {
   let answer!: (response: Response) => void
-  const { move, shown } = twoPages(() => new Promise((resolve) => { answer = resolve }))
+  const { move, shown } = pagesOf(['a', 'b'], () => new Promise((resolve) => { answer = resolve }))
   move('a', 1)
   expect(shown()).toEqual(['b', 'a'])
   await vi.waitFor(() => expect(answer).toBeDefined())
@@ -104,7 +104,7 @@ it('shows a move at once, and puts the page back where it was when the server re
 it('sends changes one at a time, in order, and goes on after one fails', async () => {
   const answers: ((response: Response | Promise<never>) => void)[] = []
   const fetch = vi.fn((_path: string, _init: RequestInit) => new Promise<Response>((resolve) => { answers.push(resolve) }))
-  const { move } = twoPages(fetch as never)
+  const { move } = pagesOf(['a', 'b'], fetch)
   move('a', 1)
   move('a', 0)
   move('b', 0)
@@ -116,4 +116,42 @@ it('sends changes one at a time, in order, and goes on after one fails', async (
     answers[sent - 1](results[sent - 1]())
   }
   expect(fetch.mock.calls.map(([, init]) => JSON.parse(init.body as string)).map(({ id, newIndex }) => [id, newIndex])).toEqual([['a', 1], ['a', 0], ['b', 0]])
+})
+
+const accepted = () => Response.json({ success: true })
+const refused = () => Response.json({ error: 'Refused' }, { status: 403 })
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
+
+it('undoes only the move that failed, and keeps the ones before and after it', async () => {
+  const answers = [accepted, refused, accepted]
+  const { move, shown } = pagesOf(['a', 'b', 'c', 'd'], async () => answers.shift()!())
+  move('d', 0)
+  await settle()
+  expect(shown()).toEqual(['d', 'a', 'b', 'c'])
+  move('a', 3)
+  move('c', 0)
+  expect(shown()).toEqual(['c', 'd', 'b', 'a'])
+  await settle()
+  expect(shown()).toEqual(['c', 'd', 'a', 'b'])
+})
+
+it('puts several items back in their order when all their moves fail', async () => {
+  const { move, shown } = pagesOf(['a', 'b', 'c', 'd'], async () => refused())
+  move('a', 3)
+  move('b', 3)
+  expect(shown()).toEqual(['c', 'd', 'a', 'b'])
+  await settle()
+  expect(shown()).toEqual(['a', 'b', 'c', 'd'])
+})
+
+it.each([
+  ['the first fails', [refused, accepted], ['b', 'c', 'a']],
+  ['the second fails', [accepted, refused], ['b', 'a', 'c']],
+  ['both fail', [refused, refused], ['a', 'b', 'c']],
+])('shows where the server has an item that was moved twice when %s', async (_, answers, expected) => {
+  const { move, shown } = pagesOf(['a', 'b', 'c'], async () => answers.shift()!())
+  move('a', 1)
+  move('a', 2)
+  await settle()
+  expect(shown()).toEqual(expected)
 })
