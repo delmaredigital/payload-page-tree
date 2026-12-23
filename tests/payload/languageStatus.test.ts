@@ -41,3 +41,15 @@ it.each(['en', 'es', 'all'])('keeps a draft of one language out of the live page
   expect(await api('POST', `/page-tree/reorder?locale=${locale}`, { type: 'page', collection: 'news', items: [{ id: String(id), sortOrder: 7 }] })).toMatchObject({ status: 200 })
   expect(await look(id)).toEqual({ live: { ...before.live, sortOrder: 7 }, newest: { ...before.newest, sortOrder: 7 } })
 })
+
+it.runIf(process.env.PAYLOAD_MAJOR === '4')('saves a page once when only some of its languages are published', async () => {
+  const { id } = (await payload.create({ overrideAccess: true, collection: news, locale: 'en', draft: true, data: { title: 'Live', intro: 'Live' } as never })) as Doc
+  await payload.update({ overrideAccess: true, collection: news, id, locale: 'es', draft: true, data: { title: 'Vivo' } as never })
+  await payload.update({ overrideAccess: true, collection: news, id, locale: 'en', publishAllLocales: false, data: { _status: 'published' } as never })
+  const count = async () => (await payload.countVersions({ overrideAccess: true, collection: news, where: { parent: { equals: id } } })).totalDocs
+  const [before, versions] = [await look(id), await count()]
+  expect(before).toMatchObject({ live: { _status: { en: 'published', es: 'draft' } }, newest: { _status: { en: 'published', es: 'draft' } } })
+  expect(await api('POST', '/page-tree/reorder', { type: 'page', collection: 'news', items: [{ id: String(id), sortOrder: 7 }] })).toMatchObject({ status: 200 })
+  expect(await look(id)).toEqual({ live: { ...before.live, sortOrder: 7 }, newest: { ...before.newest, sortOrder: 7 } })
+  expect(await count()).toBe(versions + 1)
+})

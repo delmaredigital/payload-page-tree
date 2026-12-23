@@ -24,7 +24,7 @@ const articles: CollectionConfig = {
     read: () => true,
     // Readers may work on pages that are not live, and on open ones, but never on closed ones
     update: ({ req }) => (req.user as Doc | null)?.role === 'editor' || {
-      and: [{ section: { not_equals: 'closed' } }, { or: [{ _status: { not_equals: 'published' } }, { section: { equals: 'open' } }] }],
+      and: [{ section: { not_equals: 'closed' } }, { title: { not_equals: 'Cerrado' } }, { or: [{ _status: { not_equals: 'published' } }, { section: { equals: 'open' } }] }],
     },
   },
   hooks: {
@@ -462,6 +462,16 @@ describe('a page with a newer draft', () => {
     // A page that is not live is theirs to change
     const draft = await page('never published')
     expect((await api('POST', '/page-tree/edit-url', { ...target(draft.id), segment: 'renamed' }, 'reader')).status).toBe(200)
+  })
+
+  it.each(['en', 'es'])('applies a rule about a localized field to the draft in the language of the request (%s)', async (locale) => {
+    const { id } = await page('published')
+    await payload.update({ overrideAccess: true, collection: 'articles' as never, id, data: { section: 'open', _status: 'published' } as never })
+    await payload.update({ overrideAccess: true, collection: 'articles' as never, id, locale: 'es', draft: true, data: { title: 'Cerrado' } as never })
+    const before = await look(id)
+    const { status } = await api('POST', `/page-tree/reorder?locale=${locale}`, { type: 'page', collection: 'articles', items: [{ id: String(id), sortOrder: 7 }] }, 'reader')
+    expect(status).toBe(locale === 'es' ? 403 : 200)
+    if (locale === 'es') expect(await look(id)).toEqual(before)
   })
 
   it('refuses people who may change the live page but not its draft, and keeps the draft', async () => {
