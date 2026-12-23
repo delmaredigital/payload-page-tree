@@ -1,6 +1,7 @@
 /** The tree on a real Payload with a real database. */
 import { getPayload, type Payload } from 'payload'
 import { beforeAll, describe, expect, it } from 'vitest'
+import { getRedirectMap } from '../../src/index.js'
 import { client, siteConfig } from './site.js'
 
 let payload: Payload
@@ -22,6 +23,21 @@ beforeAll(async () => {
 }, 60_000)
 
 describe('page tree on a real Payload', () => {
+  it('redirects every old address of a page, and only those', async () => {
+    const folder = await add('folder', 'Archive')
+    const page = await add('page', 'First', folder)
+    await add('page', 'Never moved', folder)
+    for (const segment of ['second', 'third']) {
+      expect((await api('POST', '/page-tree/edit-url', { type: 'page', collection: 'pages', id: String(page), segment, updateSlugs: true })).status).toBe(200)
+    }
+    const expected = [{ from: '/archive/second', to: '/archive/third' }, { from: '/archive/first', to: '/archive/third' }]
+    const ours = (all: { from: string }[]) => all.filter(({ from }) => from.startsWith('/archive/'))
+    expect(ours(await getRedirectMap(payload, 'pages'))).toEqual(expected)
+    const { status, body } = await api('GET', '/page-tree/redirects?collection=pages')
+    expect(status).toBe(200)
+    expect(ours(body.redirects)).toEqual(expected.map((entry) => expect.objectContaining(entry)))
+  })
+
   it('adds folders and pages inside a folder limited to one collection, and refuses the others', async () => {
     const limited = await add('folder', 'Only pages')
     await payload.update({ overrideAccess: true, collection: 'payload-folders' as never, id: limited, data: { folderType: ['pages'] } as never })

@@ -42,7 +42,7 @@ export async function getRedirectMap(
     ...readAccessOptions(options),
     collection: collection as CollectionSlug,
     where: {
-      slugHistory: { exists: true },
+      'slugHistory.slug': { exists: true },
     },
     limit: 0,
     depth: 0,

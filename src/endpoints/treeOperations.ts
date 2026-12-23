@@ -898,7 +898,7 @@ export function createRedirectsHandler(options: TreeEndpointOptions): PayloadHan
         ...userRead(req),
         collection: collection as CollectionSlug,
         where: {
-          slugHistory: { exists: true },
+          'slugHistory.slug': { exists: true },
         },
         limit: 0,
         depth: 0,
