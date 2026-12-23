@@ -51,6 +51,7 @@ export function treeFixture(customFields = false) {
   })
   const findByID = vi.fn(async (opts: any) => {
     const doc = rows[opts.collection]?.find(row => String(row.id) === String(opts.id) && (!row.deletedAt || opts.trash === true) && readable(row, opts))
+    if (!doc && opts.disableErrors) return null
     if (!doc) throw Object.assign(new Error('Not found'), { status: 404 })
     return doc
   })

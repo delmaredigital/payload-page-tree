@@ -21,33 +21,31 @@ export async function getFolderPath(
 ): Promise<string> {
   if (!folderId) return ''
 
-  try {
-    const folder = (await payload.findByID({
-      ...readAccessOptions(options),
-      collection: folderSlug as CollectionSlug,
-      id: folderId,
-      depth: 0,
-    })) as FolderDocument
+  // A folder that is gone or hidden ends the path. Any other error must stop the change that asked for
+  // it: Payload has undone it by then, and the page would be saved at an address without its folders.
+  const folder = (await payload.findByID({
+    ...readAccessOptions(options),
+    collection: folderSlug as CollectionSlug,
+    id: folderId,
+    depth: 0,
+    disableErrors: true,
+  })) as FolderDocument | null
 
-    if (!folder) return ''
+  if (!folder) return ''
 
-    const segment = folder[segmentFieldName as keyof FolderDocument] as string | undefined
+  const segment = folder[segmentFieldName as keyof FolderDocument] as string | undefined
 
-    // Get parent folder ID - handle both populated and unpopulated cases
-    const parentFolderId =
-      typeof folder.folder === 'object' && folder.folder !== null
-        ? folder.folder.id
-        : folder.folder
+  // Get parent folder ID - handle both populated and unpopulated cases
+  const parentFolderId =
+    typeof folder.folder === 'object' && folder.folder !== null
+      ? folder.folder.id
+      : folder.folder
 
-    // Recursively get parent path
-    const parentPath = await getFolderPath(parentFolderId, payload, folderSlug, segmentFieldName, options)
+  // Recursively get parent path
+  const parentPath = await getFolderPath(parentFolderId, payload, folderSlug, segmentFieldName, options)
 
-    // Combine parent path with current segment
-    return [parentPath, segment].filter(Boolean).join('/')
-  } catch (error) {
-    console.error(`[payload-page-tree] Error fetching folder ${folderId}:`, error)
-    return ''
-  }
+  // Combine parent path with current segment
+  return [parentPath, segment].filter(Boolean).join('/')
 }
 
 /**

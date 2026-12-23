@@ -4,9 +4,9 @@
  * where the plugin adds the folder collection. Both must behave the same.
  */
 import { getPayload, type CollectionConfig, type Payload, type SanitizedConfig } from 'payload'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { getRedirectMap, pageTreePlugin } from '../../src/index.js'
-import { databaseName } from '../database.js'
+import { databaseName, hasTransactions } from '../database.js'
 import { client, siteConfig } from './site.js'
 
 const onPayload4 = process.env.PAYLOAD_MAJOR === '4'
@@ -195,4 +195,31 @@ describe.runIf(onPayload4)('folders on Payload 4', () => {
       { collections: [{ slug: 'pages', fields: [] }] } as never)
     expect(collections!.find(({ slug }) => slug === 'payload-folders')!.access).toEqual({ read: expect.any(Function) })
   })
+})
+
+it('saves no page without its folders in the address when a folder cannot be read', async () => {
+  const folder = async (name: string) => (await api('POST', '/page-tree/create', { type: 'folder', name })).body.id
+  const [from, to] = [await folder('Swallow from'), await folder('Swallow to')]
+  const ids: unknown[] = []
+  for (const title of ['One', 'Two', 'Three']) {
+    ids.push((await payload.create({ overrideAccess: true, collection: 'pages', data: { title, pageSegment: title.toLowerCase(), folder: from, _status: 'published' } as never })).id)
+  }
+  // The database fails once, for the address of the second page
+  const { findOne } = payload.db
+  let pages = 0
+  const failing = vi.spyOn(payload.db, 'findOne').mockImplementation(async (args) => {
+    if (args.collection === 'pages') pages++
+    if (args.collection === 'payload-folders' && pages > 4) {
+      pages = -100
+      throw new Error('The database stopped')
+    }
+    return findOne.call(payload.db, args) as never
+  })
+  const response = await api('POST', '/page-tree/move', { type: 'folder', id: String(from), newParentId: String(to), newIndex: 0, updateSlugs: true })
+  failing.mockRestore()
+  expect(pages).toBeLessThan(0)
+  expect(response).toMatchObject({ status: 500, body: { error: 'The database stopped' } })
+  const { docs } = await payload.find({ overrideAccess: true, collection: 'pages', where: { id: { in: ids } } })
+  for (const { slug } of docs as unknown as { slug: string }[]) expect(slug).toMatch(/^(swallow-to\/)?swallow-from\/(one|two|three)$/)
+  if (hasTransactions) expect(docs.every(({ slug }: { slug?: string }) => slug?.startsWith('swallow-from/'))).toBe(true)
 })
