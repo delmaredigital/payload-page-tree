@@ -2,20 +2,27 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-23
 
 ### Added
 
-- **Payload 4.** The same package now works on Payload 3 and on Payload 4 (from 4.0.0-beta.15). Nothing changes on Payload 3. Payload 4 removed the built-in folders this plugin extends, so there the plugin adds the folder collection itself, with the same `payload-folders` collection, fields and columns: folders, and the pages in them, keep their data. Payload 4's own folder screens work on it too. Before upgrading a site to 4:
+- **Payload 4, which is still a beta**: The same package now works on Payload 3 and on Payload 4, from 4.0.0-beta.15. A later beta can still change something the plugin needs, so try an update of Payload on a copy of your site first. On Payload 3 there is nothing to do when you update from 0.4: no migration, no new import map, no change to your config.
+- **Folders on Payload 4**: Payload 4 removed the built-in folders this plugin extends, so there the plugin adds the folder collection itself, with the same `payload-folders` collection, fields and columns: folders, and the pages in them, keep their data. Payload 4's own folder screens work on it too. The [upgrade guide](https://plugins.delmaredigital.com/docs/page-tree/guides/payload-4) has the steps in order. Before upgrading a site to 4:
   - Run `payload generate:importmap`: the Page Tree view loads from a new entry, `@delmaredigital/payload-page-tree/rsc/payload-4`.
   - Remove `folders` from the root of your Payload config. If it has `collectionOverrides`, move them to this plugin's `customizeFolderCollection`; the plugin refuses to start until you do, because Payload 4 would ignore them.
   - Collections you put in folders yourself with `folders: true`, outside this plugin's `collections`, need Payload 4's `createFolderField({ relationTo: 'payload-folders' })` instead.
   - Folders are open only to people who can sign in to the admin panel, unless you set access in `customizeFolderCollection`. Payload 3 has the same default since 3.95; before that, any signed-in user could read and change folders, including those of other auth collections, such as customers.
-  - Publish and Unpublish in the tree change the page in every language, as on Payload 3. Payload 4 keeps a status per language for pages with localized fields.
+  - If your pages have languages and drafts, copy their published status in the migration, as the guide shows. Otherwise every published page becomes a draft. This is how Payload 4 works, with or without this plugin.
+  - Publish and Unpublish in the tree change the page in every language, as on Payload 3. Payload 4 keeps a status per language for pages with localized fields, and publishes them together only when each has its required fields. If one is missing, such as the title in Spanish, the tree says which. You can publish one language from the page's own screen.
   - With `@payloadcms/plugin-multi-tenant`, list `multiTenantPlugin()` after `pageTreePlugin()`. In the other order Payload 4 leaves folders without a tenant, open to everyone, so the plugin refuses to start.
   - In a workspace with a Payload 3 app and a Payload 4 app, each app needs its own copy of this plugin. With the wrong Payload loaded, the plugin stops the site before the database is touched.
   - Payload 4 refuses to move a folder into one of its own subfolders. Payload 3 moved the subfolder up instead.
   - Payload 4 requires Node 24.22.3 or later, Next.js 16.4.5 or later, and its own migration for SQL databases.
+
+### Fixed
+
+- **Renaming in another language**: With the admin set to Spanish, a new name given in the tree replaced the title in the default language, and the Spanish title stayed as it was. The name is now saved in the language the tree shows.
+- **Two changes at once on MongoDB**: On a server with transactions, MongoDB refuses the second of two changes to one page. The answer was a `500` with the database's own message. It is now a `503` that says to try again, as on Postgres. Nothing was lost before either.
 
 ## [0.4.2] - 2026-12-23
 
