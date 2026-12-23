@@ -223,15 +223,27 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
   // Compute sorted data
   const sortedData = useMemo(() => sortTreeData(data, sortOption), [data, sortOption])
 
+  // The last change sent to the server
+  const lastChange = useRef<Promise<unknown>>(Promise.resolve())
+
   // API call helper with error handling
   const apiCall = useCallback(async (endpoint: string, options: RequestInit = {}) => {
-    const response = await fetch(`/api${endpoint}`, {
+    const send = () => fetch(`/api${endpoint}`, {
       ...options,
       headers: {
         'Content-Type': 'application/json',
         ...options.headers,
       },
     })
+    let request: Promise<Response>
+    if (options.method) {
+      // Changes go out one at a time, in the order they were made. The tree already shows them.
+      request = lastChange.current.then(send)
+      lastChange.current = request.catch(() => {})
+    } else {
+      request = send()
+    }
+    const response = await request
     const result = await response.json()
 
     if (!response.ok || result.error) {
