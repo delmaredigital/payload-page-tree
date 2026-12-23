@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **Payload 4.** The same package now works on Payload 3 and on Payload 4 (from 4.0.0-beta.15). Nothing changes on Payload 3. Payload 4 removed the built-in folders this plugin extends, so there the plugin adds the folder collection itself, with the same `payload-folders` collection, fields and columns: folders, and the pages in them, keep their data. Payload 4's own folder screens work on it too. Before upgrading a site to 4:
+  - Run `payload generate:importmap`: the Page Tree view loads from a new entry, `@delmaredigital/payload-page-tree/rsc/payload-4`.
+  - Remove `folders` from the root of your Payload config. If it has `collectionOverrides`, move them to this plugin's `customizeFolderCollection`; the plugin refuses to start until you do, because Payload 4 would ignore them.
+  - Collections you put in folders yourself with `folders: true`, outside this plugin's `collections`, need Payload 4's `createFolderField({ relationTo: 'payload-folders' })` instead.
+  - Payload 4 refuses to move a folder into one of its own subfolders. Payload 3 moved the subfolder up instead.
+  - Payload 4 requires Node 24.22.3 or later, Next.js 16.4.5 or later, and its own migration for SQL databases.
+
 ## [0.4.1] - 2026-11-09
 
 ### Security
