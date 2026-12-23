@@ -108,12 +108,12 @@ it('sends changes one at a time, in order, and goes on after one fails', async (
   move('a', 1)
   move('a', 0)
   move('b', 0)
-  const results = [Response.json({ error: 'Refused' }, { status: 500 }), Promise.reject(new Error('Offline')), Response.json({ success: true })]
+  const results = [() => Response.json({ error: 'Refused' }, { status: 500 }), () => Promise.reject<never>(new Error('Offline')), () => Response.json({ success: true })]
   for (let sent = 1; sent <= 3; sent++) {
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(sent))
     await new Promise((resolve) => setTimeout(resolve, 5))
     expect(fetch).toHaveBeenCalledTimes(sent)
-    answers[sent - 1](results[sent - 1])
+    answers[sent - 1](results[sent - 1]())
   }
   expect(fetch.mock.calls.map(([, init]) => JSON.parse(init.body as string)).map(({ id, newIndex }) => [id, newIndex])).toEqual([['a', 1], ['a', 0], ['b', 0]])
 })
