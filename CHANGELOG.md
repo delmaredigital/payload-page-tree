@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [0.4.2] - 2026-12-23
+## [Unreleased]
 
 ### Added
 
@@ -16,6 +16,8 @@ All notable changes to this project will be documented in this file.
   - In a workspace with a Payload 3 app and a Payload 4 app, each app needs its own copy of this plugin. With the wrong Payload loaded, the plugin stops the site before the database is touched.
   - Payload 4 refuses to move a folder into one of its own subfolders. Payload 3 moved the subfolder up instead.
   - Payload 4 requires Node 24.22.3 or later, Next.js 16.4.5 or later, and its own migration for SQL databases.
+
+## [0.4.2] - 2026-12-23
 
 ### Fixed
 
