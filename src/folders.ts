@@ -1,5 +1,5 @@
 import * as payload from 'payload'
-import type { Access, CollectionConfig, Config, Field } from 'payload'
+import type { Access, CollectionBeforeValidateHook, CollectionConfig, CollectionSlug, Config, Field } from 'payload'
 
 /**
  * Where folders come from, on each major.
@@ -37,6 +37,25 @@ interface Payload3Folders {
 /** Payload 3's own default for its folder collection. */
 const adminPanelUsers: Access = ({ req }) =>
   Boolean(req.user) && req.user?.collection === req.payload.config.admin.user
+
+/**
+ * Payload 3's folder field takes a folder's id as text on databases that number
+ * their ids; Payload 4 refuses it. The tree, and any editor that keeps the id in
+ * a form, sends text.
+ */
+function acceptTextFolderIds(slug: string): CollectionBeforeValidateHook {
+  return ({ data, req }) => {
+    const id = data?.[FOLDER_FIELD]
+    if (typeof id !== 'string' || id.trim() === '' || Number.isNaN(Number(id))) return data
+    const type = req.payload.collections[slug as CollectionSlug]?.customIDType ?? req.payload.db.defaultIDType
+    return type === 'number' ? { ...data, [FOLDER_FIELD]: Number(id) } : data
+  }
+}
+
+function withTextFolderIds<T extends Pick<CollectionConfig, 'hooks'>>(collection: T, slug: string): T {
+  const { hooks } = collection
+  return { ...collection, hooks: { ...hooks, beforeValidate: [...(hooks?.beforeValidate || []), acceptTextFolderIds(slug)] } }
+}
 
 function newFolderCollection(slug: string): CollectionConfig {
   return {
@@ -86,9 +105,10 @@ export function configureFolders(config: Config, slug: string, extend: ExtendFol
       `set folders: { parentFieldName: '${FOLDER_FIELD}' } on it, or remove it and the plugin adds one.`
     )
   }
+  const folders = extend(withTextFolderIds(own ?? newFolderCollection(slug), slug)) as CollectionConfig
   config.collections = own
-    ? collections.map((collection) => (collection === own ? (extend(own) as CollectionConfig) : collection))
-    : [...collections, extend(newFolderCollection(slug)) as CollectionConfig]
+    ? collections.map((collection) => (collection === own ? folders : collection))
+    : [...collections, folders]
 }
 
 /** Let a collection's documents be kept in folders. */
@@ -98,7 +118,7 @@ export function withFolderField(collection: CollectionConfig, slug: string): Col
   // `folders: true` meant "kept in folders" on Payload 3. On Payload 4 it would
   // turn the pages themselves into folders.
   const { folders, ...rest } = collection as CollectionConfig & { folders?: unknown }
-  const target = (folders === true ? rest : collection) as CollectionConfig
+  const target = withTextFolderIds((folders === true ? rest : collection) as CollectionConfig, slug)
 
   // Payload 4 finds this field by its default name, then renames it after the
   // folder collection's `parentFieldName`: it is stored and read as `folder`.

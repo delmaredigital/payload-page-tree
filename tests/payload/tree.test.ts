@@ -81,6 +81,36 @@ describe('page tree on a real Payload', () => {
     expect(await read('pages', page)).toBeNull()
   })
 
+  it('takes ids as the tree sends them, which is always as text', async () => {
+    const [from, to] = [await add('folder', 'From'), await add('folder', 'To')]
+    const made = await api('POST', '/page-tree/create', { type: 'page', name: 'Leaflet', parentId: String(from) })
+    expect(made).toMatchObject({ status: 200 })
+    const inner = await api('POST', '/page-tree/create', { type: 'folder', name: 'Nested', parentId: String(from) })
+    expect(inner).toMatchObject({ status: 200 })
+    const page = made.body.id
+    const move = (type: string, id: unknown, newParentId: string | null) =>
+      api('POST', '/page-tree/move', { type, id: String(id), ...(type === 'page' ? { collection: 'pages' } : {}), newParentId, newIndex: 0, updateSlugs: true })
+    expect(await move('page', page, String(to))).toMatchObject({ status: 200 })
+    expect(await read('pages', page)).toMatchObject({ folder: to, slug: 'to/leaflet' })
+    expect(await move('folder', inner.body.id, String(to))).toMatchObject({ status: 200 })
+    expect(await read('payload-folders', inner.body.id)).toMatchObject({ folder: to })
+    expect(await move('page', page, null)).toMatchObject({ status: 200 })
+    expect(await read('pages', page)).toMatchObject({ folder: null, slug: 'leaflet' })
+    expect(await move('page', page, 'no-such-folder')).toMatchObject({ status: 404 })
+  })
+
+  it('adds folders and pages inside a folder limited to one collection, and refuses the others', async () => {
+    const limited = await add('folder', 'Only pages')
+    await payload.update({ overrideAccess: true, collection: 'payload-folders' as never, id: limited, data: { folderType: ['pages'] } as never })
+    const inner = await add('folder', 'Inside', limited)
+    expect((await read('payload-folders', inner))!.folderType ?? []).toEqual(['pages'])
+    await add('page', 'Allowed', limited)
+    const post = await add('page', 'Refused', undefined, 'posts')
+    const moved = await api('POST', '/page-tree/move', { type: 'page', collection: 'posts', id: String(post), newParentId: String(limited), newIndex: 0 })
+    expect(moved.status).toBeGreaterThanOrEqual(400)
+    expect((await read('posts', post))!.folder ?? null).toBeNull()
+  })
+
   it('never leaves folders in a loop', async () => {
     const outer = await add('folder', 'Outer')
     const inner = await add('folder', 'Inner', outer)
