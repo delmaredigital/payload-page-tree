@@ -1,0 +1,18 @@
+{
+  // The same source, typechecked against the copy of Payload 4 in compat/.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "declaration": false,
+    "emitDeclarationOnly": false,
+    "noEmit": true,
+    "paths": {
+      "react": ["./node_modules/@types/react"],
+      "payload": ["./compat/payload-4/node_modules/payload"],
+      "@payloadcms/ui": ["./compat/payload-4/node_modules/@payloadcms/ui"],
+      "@payloadcms/ui/rsc": ["./compat/payload-4/node_modules/@payloadcms/ui/dist/exports/rsc"],
+      "@payloadcms/ui/shared": ["./compat/payload-4/node_modules/@payloadcms/ui/dist/exports/shared"]
+    }
+  },
+  // Payload 3's own view, which Payload 4 sites never load.
+  "exclude": ["node_modules", "dist", "compat", "src/exports/rsc.ts", "src/components/PageTreeView.payload3.tsx"]
+}

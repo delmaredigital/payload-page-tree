@@ -22,6 +22,11 @@
       "types": "./dist/exports/rsc.d.ts",
       "default": "./dist/exports/rsc.js"
     },
+    "./rsc/payload-4": {
+      "import": "./dist/exports/rsc-payload-4.js",
+      "types": "./dist/exports/rsc-payload-4.d.ts",
+      "default": "./dist/exports/rsc-payload-4.js"
+    },
     "./theme.css": "./dist/styles/theme.css"
   },
   "files": [
@@ -37,13 +42,16 @@
     "clean": "rm -rf dist",
     "prepublishOnly": "pnpm build",
     "test": "vitest run",
+    "test:payload-4": "PAYLOAD_MAJOR=4 PAYLOAD_DISABLE_DEPENDENCY_CHECKER=true vitest run",
+    "typecheck": "tsc --noEmit --emitDeclarationOnly false",
+    "typecheck:payload-4": "tsc -p tsconfig.payload-4.json",
     "test:watch": "vitest"
   },
   "peerDependencies": {
-    "@payloadcms/next": ">=3.0.0",
-    "@payloadcms/ui": ">=3.0.0",
+    "@payloadcms/next": "^3.0.0 || >=4.0.0-beta.15 <5.0.0",
+    "@payloadcms/ui": "^3.0.0 || >=4.0.0-beta.15 <5.0.0",
     "next": ">=14.0.0 || >=15.0.0 || >=16.0.0",
-    "payload": ">=3.0.0",
+    "payload": "^3.0.0 || >=4.0.0-beta.15 <5.0.0",
     "react": ">=18.0.0 || >=19.0.0"
   },
   "peerDependenciesMeta": {
@@ -59,6 +67,7 @@
     "sonner": "^2.0.7"
   },
   "devDependencies": {
+    "@payloadcms/db-sqlite": "^3.90.0",
     "@payloadcms/next": "^3.90.0",
     "@payloadcms/ui": "^3.90.0",
     "@swc/cli": "^0.6.0",
