@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import * as React from 'react'
 import { PageTreeClient } from '../../src/components/PageTreeClient.js'
 import { ContextMenuProvider } from '../../src/components/ContextMenu.js'
-import { NEW_NODE_ID } from '../../src/components/newNode.js'
+import { isNewNode } from '../../src/components/newNode.js'
 import { ConfirmationModal, UrlChange } from '../../src/components/ConfirmationModal.js'
 import { EditUrlModal } from '../../src/components/EditUrlModal.js'
 import type { TreeNode } from '../../src/types.js'
@@ -111,13 +111,14 @@ it.each([['newPage', 'es', '?locale=es'], ['newFolder', 'es', '?locale=es'], ['n
   const tree = () => findElement(render(), Tree).props
   await findElement(render(), ContextMenuProvider).props.onAction(folder, action)
   // It is only made once it has a name, so that its URL comes from that name
-  expect(tree().data[0].children).toMatchObject([{ id: NEW_NODE_ID, type: action === 'newPage' ? 'page' : 'folder' }])
-  await tree().onRename({ id: NEW_NODE_ID, name: ' ' })
+  expect(tree().data[0].children).toMatchObject([{ type: action === 'newPage' ? 'page' : 'folder' }])
+  const idOfNew = () => tree().data[0].children.find(({ id }: TreeNode) => isNewNode(id))!.id
+  tree().onRename({ id: idOfNew(), name: ' ' })
   expect(tree().data[0].children).toEqual([])
   expect(fetch).not.toHaveBeenCalled()
 
   await findElement(render(), ContextMenuProvider).props.onAction(folder, action)
-  void tree().onRename({ id: NEW_NODE_ID, name: ' Precios ' })
+  expect(tree().onRename({ id: idOfNew(), name: ' Precios ' })).toBeUndefined()
   await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
   const [path, init] = fetch.mock.calls[0] as unknown as [string, RequestInit]
   expect(path).toBe(`/api/page-tree/create${query}`)
@@ -220,7 +221,7 @@ it('warns before closing the page only while changes wait for their turn', async
 })
 
 /** Services (folder 1) > Legal (folder 2) > two pages, one of which has the same number as folder 2. */
-function nestedTree(fetch = vi.fn(async (_path: string, _init?: RequestInit): Promise<Response> => accepted()), customUrls = false) {
+function nestedTree(fetch = vi.fn(async (path: string, _init?: RequestInit): Promise<Response> => path.includes('folder-impact') ? Response.json({ childPageCount: 2 }) : accepted()), customUrls = false) {
   vi.stubGlobal('fetch', fetch)
   vi.spyOn(console, 'error').mockImplementation(() => {})
   const page = (id: string, slug: string): TreeNode => ({ id: `page-${id}`, rawId: id, type: 'page', collection: 'pages', name: id, slug, children: [], pageCount: 0, sortOrder: 0, folderId: 'folder-2' })
@@ -280,7 +281,7 @@ it('asks the server for the new addresses once the last change that updates them
 it('previews the address of a nested folder with every folder above it', async () => {
   const { act, legal, render } = nestedTree()
   await act(legal(), 'editUrl')
-  expect(findElement(render(), EditUrlModal).props.folderPath).toBe('services')
+  expect(findElement(render(), EditUrlModal).props.change('law', 2)).toEqual({ from: '/services/legal/...', to: '/services/law/...', changes: true })
 })
 
 it('asks before it regenerates the addresses in a folder, with the number of pages', async () => {
@@ -301,6 +302,7 @@ it('shows the URL of a page or folder before and after a move, and does not ask 
   expect(urls()).toEqual({ from: '/services/legal/a', to: '/services/a' })
   dialog().onCancel()
   tree().onMove({ dragIds: ['folder-2'], parentId: null, index: 0 })
+  await settle()
   expect(urls()).toEqual({ from: '/services/legal/...', to: '/legal/...' })
   dialog().actions[0].onClick()
   await settle()
@@ -308,7 +310,8 @@ it('shows the URL of a page or folder before and after a move, and does not ask 
   tree().onMove({ dragIds: ['page-3'], parentId: 'folder-1', index: 0 })
   dialog().actions[0].onClick()
   tree().onMove({ dragIds: ['folder-2'], parentId: 'folder-1', index: 0 })
-  dialog().actions[0].onClick()
+  await settle()
+  dialog()?.actions[0].onClick()
   await settle()
   fetch.mockClear()
   tree().onMove({ dragIds: ['page-3'], parentId: 'folder-2', index: 0 })
@@ -321,4 +324,85 @@ it('promises no new URL when the site builds its own', () => {
   const { tree, dialog } = nestedTree(undefined, true)
   tree().onMove({ dragIds: ['page-2'], parentId: 'folder-1', index: 0 })
   expect(findElement(dialog().message, UrlChange).props).toEqual({ from: '/services/legal/a' })
+})
+
+/** Names two new pages, one right after the other. */
+async function nameTwo(answers: (() => Response)[]) {
+  const waiting: (() => void)[] = []
+  const fetch = vi.fn((_path: string, _init?: RequestInit) => new Promise<Response>((resolve) => waiting.push(() => resolve(answers.shift()!()))))
+  const { act, tree } = nestedTree(fetch)
+  const news = () => tree().data.filter(({ id }: TreeNode) => isNewNode(id)) as TreeNode[]
+  const create = async (name: string) => {
+    await act({ id: 'root', type: 'folder' } as TreeNode, 'newPage')
+    // react-arborist ends the editing of any row once this is done, so it must not wait for the server
+    expect(tree().onRename({ id: news().find((node) => node.name === '')!.id, name })).toBeUndefined()
+  }
+  await create('About')
+  await create('Contact')
+  return { act, tree, news, fetch, answer: async () => { await vi.waitFor(() => expect(waiting.length).toBeGreaterThan(0)); waiting.shift()!(); await settle() } }
+}
+const names = (nodes: TreeNode[]) => nodes.map(({ name }) => name)
+const created = (id: number) => () => Response.json({ success: true, id, pageSegment: 'x' })
+
+it('creates pages that are named faster than the server answers', async () => {
+  const { act, tree, news, fetch, answer } = await nameTwo([created(8), created(9)])
+  expect(names(news())).toEqual(['Contact', 'About'])
+  await act({ id: 'root', type: 'folder' } as TreeNode, 'newPage')
+  await answer()
+  // Only the one that arrived is a page, and the name being typed is still there
+  expect(names(news())).toEqual(['', 'Contact'])
+  expect(tree().data).toContainEqual(expect.objectContaining({ id: 'page-8', rawId: '8', name: 'About', collection: 'pages', pathSegment: 'x' }))
+  await answer()
+  expect(names(news())).toEqual([''])
+  expect(fetch.mock.calls.map(([, init]) => JSON.parse(init!.body as string).name)).toEqual(['About', 'Contact'])
+})
+
+it('drops only the page that could not be created', async () => {
+  const { news, answer } = await nameTwo([() => Response.json({ error: 'No' }, { status: 500 }), created(9)])
+  await answer()
+  expect(names(news())).toEqual(['Contact'])
+})
+
+it('counts the pages of a folder after the moves before it have been saved', async () => {
+  let saved = false
+  let release!: () => void
+  const fetch = vi.fn(async (path: string) => {
+    if (path.includes('folder-impact')) return Response.json({ childPageCount: saved ? 3 : 2 })
+    await new Promise<void>((resolve) => { release = resolve })
+    saved = true
+    return accepted()
+  })
+  const { act, tree, legal, dialog } = nestedTree(fetch)
+  tree().onMove({ dragIds: ['page-3'], parentId: 'folder-2', index: 0 })
+  const asked = act(legal(), 'delete')
+  await settle()
+  expect(dialog()).toBeUndefined()
+  release()
+  await asked
+  expect(dialog().message).toContain('3 pages')
+})
+
+it('gives react-arborist the same row on every render, or it would replace what is typed in one', () => {
+  const { tree } = nestedTree()
+  expect(tree().children).toBeTypeOf('function')
+  expect(tree().children).toBe(tree().children)
+})
+
+it('finds what was typed with a space around it', () => {
+  const { render, tree } = nestedTree()
+  const input = findElement(render(), 'input')
+  input.props.onChange({ target: { value: ' Legal ' } })
+  expect(tree().searchTerm).toBe('legal')
+  expect(tree().searchMatch({ data: { name: 'Legal', children: [] } })).toBe(true)
+  expect(findElement(render(), 'div', ({ props }) => props.role === 'status')).toBeUndefined()
+})
+
+it("asks about a folder's pages in other collections too", async () => {
+  const { tree, dialog, fetch, legal } = nestedTree()
+  legal().children = []
+  tree().onMove({ dragIds: ['folder-2'], parentId: null, index: 0 })
+  await settle()
+  expect(fetch).toHaveBeenCalledTimes(1)
+  // This list doesn't show them, so it can't say what their URLs are now
+  expect(findElement(dialog().message, UrlChange).props).toEqual({ from: { words: 'different URLs' }, to: '/legal/...' })
 })

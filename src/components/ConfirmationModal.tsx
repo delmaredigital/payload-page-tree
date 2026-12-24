@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Dialog } from './Dialog.js'
+import type { Url } from './urls.js'
 import { buttonRowStyle, buttonStyle, fieldStyle, labelStyle, type ButtonVariant } from './buttonStyle.js'
 
 interface ActionButton {
@@ -102,15 +103,17 @@ export function ConfirmationModal({
   )
 }
 
-/** An address now, and what it would become. */
-export function UrlChange({ from, to }: { from?: string; to?: string }) {
-  const rows = [['From', from], ['To', to]].filter(([, url]) => url)
+/** A URL now, and what it would become. In words where it can't be shown. */
+export function UrlChange({ from, to }: { from?: Url; to?: Url }) {
+  const rows = [['From', from], ['To', to]] as const
   return (
     <dl style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '4px 12px', margin: '12px 0 0' }}>
-      {rows.map(([label, url]) => (
+      {rows.map(([label, url]) => url && (
         <div key={label} style={{ display: 'contents' }}>
           <dt style={{ color: 'var(--theme-elevation-600)' }}>{label}</dt>
-          <dd style={{ margin: 0, fontFamily: 'monospace', fontSize: '13px', lineHeight: '21px', overflowWrap: 'anywhere', color: 'var(--theme-elevation-800)' }}>{url}</dd>
+          <dd style={{ margin: 0, lineHeight: '21px', overflowWrap: 'anywhere', color: 'var(--theme-elevation-800)', ...(typeof url === 'string' && { fontFamily: 'monospace', fontSize: '13px' }) }}>
+            {typeof url === 'string' ? url : url.words}
+          </dd>
         </div>
       ))}
     </dl>

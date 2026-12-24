@@ -2,7 +2,9 @@
 
 import { useState, useEffect, useId, useRef } from 'react'
 import type { TreeNode } from '../types.js'
+import { UrlChange } from './ConfirmationModal.js'
 import { Dialog } from './Dialog.js'
+import type { Url } from './urls.js'
 import { buttonRowStyle, buttonStyle, fieldStyle, labelStyle } from './buttonStyle.js'
 
 type AvailabilityState = 'idle' | 'checking' | 'available' | 'taken'
@@ -16,8 +18,8 @@ type CascadeImpact =
 interface EditUrlModalProps {
   isOpen: boolean
   node: TreeNode | null
-  /** The path of the folders above it. `null` when the site builds its URLs in its own way: then there is no preview. */
-  folderPath: string | null
+  /** What the URL is and would be with this segment. Left out when the site builds its URLs in its own way. */
+  change?: (segment: string, pageCount: number) => { from: Url; to: Url; changes: boolean }
   /** Folder ID of the parent for collision lookups. Null = root. Must be the raw (unprefixed) ID. */
   parentId: string | null
   /** API call helper from PageTreeClient. */
@@ -42,7 +44,7 @@ function slugify(text: string): string {
 export function EditUrlModal({
   isOpen,
   node,
-  folderPath,
+  change,
   parentId,
   apiCall,
   onSave,
@@ -181,14 +183,14 @@ export function EditUrlModal({
 
   const isFolder = node.type === 'folder'
   const slugifiedSegment = slugify(segment)
-  const urlWith = (last: string) => `/${[folderPath, last].filter(Boolean).join('/')}`
-  // What is saved now. A page can have another URL than its folder and segment give, if it was moved and kept it.
-  const currentUrl = isFolder || folderPath === null ? urlWith(originalSegment) : `/${node.slug ?? ''}`
-  const unchanged = urlWith(slugifiedSegment) === currentUrl
-
   // The tree already knows most of the count. The server also counts the pages of other collections.
   const pageCount = cascadeImpact.state === 'loaded' ? cascadeImpact.count : node.pageCount
   const requiresTypeToConfirm = isFolder && pageCount > 0
+  const isTouched = slugifiedSegment !== originalSegment
+  const url = change?.(slugifiedSegment, pageCount)
+  // Only a new segment changes the pages of a folder. A page gets the URL of its folder and segment on
+  // every save, which is another one if it was moved and kept its own.
+  const unchanged = !isTouched && (isFolder || !url?.changes)
   // If we're editing a folder but the cascade fetch is in flight or failed,
   // we MUST NOT allow saving — proceeding would let the user approve a
   // cascade of unknown size.
@@ -215,7 +217,8 @@ export function EditUrlModal({
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') handleSave()
+    // Opening this and pressing Enter must not change a URL
+    if (e.key === 'Enter' && isTouched) handleSave()
   }
 
   const [note, noteColor] =
@@ -248,9 +251,9 @@ export function EditUrlModal({
         {note}
       </div>
 
-      {folderPath !== null && (
-        <div style={{ marginTop: '4px', fontFamily: 'monospace', fontSize: '13px', overflowWrap: 'anywhere', color: 'var(--theme-elevation-800)' }}>
-          {urlWith(slugifiedSegment)}{isFolder && '/...'}
+      {url && (
+        <div style={{ fontSize: '14px' }}>
+          <UrlChange from={url.from} to={slugifiedSegment ? url.to : undefined} />
         </div>
       )}
 

@@ -1,8 +1,8 @@
 'use client'
 
-import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
+import { createContext, useState, useCallback, useContext, useEffect, useRef, useMemo } from 'react'
 import { useRouter } from 'next/navigation.js'
-import { Tree, type TreeApi } from 'react-arborist'
+import { Tree, type NodeRendererProps, type TreeApi } from 'react-arborist'
 import { Toaster, toast } from 'sonner'
 import type { TreeNode as TreeNodeType, ContextMenuAction } from '../types.js'
 import { TreeNode } from './TreeNode.js'
@@ -12,7 +12,8 @@ import { SlugHistoryModal } from './SlugHistoryModal.js'
 import { FolderSelectModal } from './FolderSelectModal.js'
 import { EditUrlModal } from './EditUrlModal.js'
 import { editUrlOf, type GetEditUrlFn } from './editUrl.js'
-import { NEW_NODE_ID } from './newNode.js'
+import { isNewNode, newNodeId } from './newNode.js'
+import { findNode, urlChangeOf } from './urls.js'
 import { TREE_CSS } from './treeStyles.js'
 
 export type { GetEditUrlFn }
@@ -62,6 +63,7 @@ interface PendingMoveConfirmation {
 
 /** A page or folder that is being named. It is created once it has a name, so that its URL comes from it. */
 interface NewItem {
+  id: string
   type: 'page' | 'folder'
   parentId: string | null
   /** The name it was given. Set while the server creates it. */
@@ -128,7 +130,6 @@ interface UrlHistoryState {
 
 interface EditUrlState {
   node: TreeNodeType
-  folderPath: string | null
 }
 
 // Helper to extract raw database ID from prefixed tree ID
@@ -221,14 +222,19 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
   // has to leave the list: those made before and after it stay.
   const [saved, setSaved] = useState(treeData)
   const [moves, setMoves] = useState<Move[]>([])
-  const [newItem, setNewItem] = useState<NewItem | null>(null)
+  const [newItems, setNewItems] = useState<NewItem[]>([])
+  const nextNewItem = useRef(1)
   const data = useMemo(() => {
     const tree = moves.reduce(applyMove, saved)
-    return newItem ? insertNew(tree, newItem) : tree
-  }, [moves, saved, newItem])
+    return newItems.reduce(insertNew, tree)
+  }, [moves, saved, newItems])
+  // For what goes on after waiting for the server: the tree can have changed by then
+  const latest = useRef(data)
+  latest.current = data
   const labels = collectionLabels?.[selectedCollection]
   const singular = labels?.singular ?? formatCollectionName(selectedCollection).replace(/s$/, '')
   const [search, setSearch] = useState('')
+  const term = search.trim().toLowerCase()
   const [sortOption, setSortOption] = useState<SortOption>('default')
   const treeRef = useRef<TreeApi<TreeNodeType>>(null)
   const [pendingMove, setPendingMove] = useState<PendingMove | null>(null)
@@ -270,8 +276,6 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
       return
     }
     setSaved(treeData)
-    // The new page or folder is in there now
-    setNewItem((current) => (current?.name ? null : current))
   }, [treeData])
 
   // Names are written in the language the admin panel shows
@@ -296,7 +300,15 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
 
       return result
     }
-    if (!options.method) return answer(send())
+    if (!options.method) {
+      // A question is about the tree on screen, so the changes made there go first
+      let last
+      do {
+        last = lastChange.current
+        await last
+      } while (last !== lastChange.current)
+      return answer(send())
+    }
 
     // Changes go out one at a time, in the order they were made. The tree already shows them.
     waiting.current++
@@ -372,94 +384,53 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
       parentId: string | null
       index: number
     }) => {
-      if (parentId && findNode(data, parentId)?.type === 'page') return
-      if (parentId === NEW_NODE_ID || dragIds.includes(NEW_NODE_ID)) return
+      if (parentId && (isNewNode(parentId) || findNode(latest.current, parentId)?.type === 'page')) return
+      const nodes = dragIds.flatMap((id) => (isNewNode(id) ? [] : (findNode(latest.current, id) ?? [])))
+      if (nodes.length === 0) return
+      const goesElsewhere = (node: TreeNodeType) => (node.folderId ?? null) !== parentId
 
-      // Single item move - use original flow for backward compatibility
-      if (dragIds.length === 1) {
-        const id = dragIds[0]
-        const node = findNode(data, id)
-        if (!node) return
-
-        // If moving a folder, show confirmation with affected page count
-        if (node.type === 'folder') {
-          const { pages } = countNestedItems(node)
-          if (pages > 0 && changesUrl(data, node, parentId, customUrls)) {
-            setPendingMove({ dragIds, parentId, index, node, affectedCount: pages })
-            return
+      const move = (pagesIn: Map<TreeNodeType, number>) => {
+        const itemsToMove: BulkMoveItem[] = nodes.map((node, i) => {
+          const affectedCount = node.type === 'page' ? 1 : (pagesIn.get(node) ?? 0)
+          return {
+            dragId: node.id,
+            node,
+            parentId,
+            index: index + i,
+            affectedCount,
+            // Its order alone never changes a URL
+            requiresConfirmation: goesElsewhere(node) && affectedCount > 0 &&
+              (customUrls || urlChangeOf(latest.current, node, parentId, affectedCount).changes),
           }
-        }
-
-        // If moving a page to a different folder, show confirmation for slug update
-        if (node.type === 'page') {
-          const currentFolderId = node.folderId
-          const newFolderId = parentId
-
-          // Check if the folder is actually changing
-          if (currentFolderId !== newFolderId && changesUrl(data, node, parentId, customUrls)) {
-            setPendingMove({ dragIds, parentId, index, node, affectedCount: 1 })
-            return
-          }
-        }
-
-        // For reordering within the same location, execute immediately
-        executeMove(dragIds, parentId, index, node)
-        return
-      }
-
-      // Multi-select move - process all items
-      const itemsToMove: BulkMoveItem[] = []
-
-      for (let i = 0; i < dragIds.length; i++) {
-        const node = findNode(data, dragIds[i])
-        if (!node) continue
-
-        const currentFolderId = node.folderId
-        const folderChanging = currentFolderId !== parentId
-
-        const affectedCount = node.type === 'folder' ? countNestedItems(node).pages : 1
-        const requiresConfirmation = affectedCount > 0 && folderChanging && changesUrl(data, node, parentId, customUrls)
-
-        itemsToMove.push({
-          dragId: dragIds[i],
-          node,
-          parentId,
-          index: index + i,
-          requiresConfirmation,
-          affectedCount,
         })
-      }
 
-      if (itemsToMove.length === 0) return
+        if (itemsToMove.length === 1) {
+          const [{ node, requiresConfirmation, affectedCount }] = itemsToMove
+          if (requiresConfirmation) setPendingMove({ dragIds: [node.id], parentId, index, node, affectedCount })
+          else executeMove([node.id], parentId, index, node)
+          return
+        }
 
-      // Check if any items need confirmation
-      const needsConfirmation = itemsToMove.some(item => item.requiresConfirmation)
-
-      if (!needsConfirmation) {
-        // Execute all moves immediately
-        for (const item of itemsToMove) {
+        // Those before the first question need none
+        const firstQuestion = itemsToMove.findIndex(item => item.requiresConfirmation)
+        for (const item of firstQuestion < 0 ? itemsToMove : itemsToMove.slice(0, firstQuestion)) {
           executeMove([item.dragId], item.parentId, item.index, item.node, false)
         }
-        toast.success(`Moved ${itemsToMove.length} item${itemsToMove.length > 1 ? 's' : ''}`)
-        return
+        if (firstQuestion < 0) toast.success(`Moved ${itemsToMove.length} items`)
+        else setPendingBulkMove({ items: itemsToMove, currentIndex: firstQuestion, parentId, baseIndex: index })
       }
 
-      // Start bulk move confirmation flow - find first item needing confirmation
-      const firstConfirmIndex = itemsToMove.findIndex(item => item.requiresConfirmation)
-
-      // Execute items before the first confirmation
-      for (let i = 0; i < firstConfirmIndex; i++) {
-        executeMove([itemsToMove[i].dragId], itemsToMove[i].parentId, itemsToMove[i].index, itemsToMove[i].node, false)
-      }
-
-      setPendingBulkMove({
-        items: itemsToMove,
-        currentIndex: firstConfirmIndex,
-        parentId,
-        baseIndex: index,
+      // The tree shows one collection, but the URLs of a folder's pages change in all of them
+      const folders = nodes.filter((node) => node.type === 'folder' && goesElsewhere(node))
+      if (folders.length === 0) return move(new Map())
+      Promise.all(folders.map(async (folder) =>
+        [folder, (await apiCall(`/page-tree/folder-impact?folderId=${getRawId(folder)}`)).childPageCount as number] as const,
+      )).then((counts) => move(new Map(counts)), (error) => {
+        console.error('Folder impact failed:', error)
+        toast.error(error instanceof Error ? error.message : 'Move failed')
       })
     },
-    [data, executeMove, customUrls],
+    [apiCall, executeMove, customUrls],
   )
 
   // Confirm move operation
@@ -732,23 +703,30 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
     [apiCall, inLanguage],
   )
 
-  // Create the page or folder that was just named. It stays in the tree until the server sends the real one.
+  // Create the page or folder that was just named. Several can be on their way at once.
   const createItem = useCallback(
-    async (name: string) => {
-      if (!newItem || newItem.name) return
-      setNewItem({ ...newItem, name })
+    async ({ id, type, parentId }: NewItem, name: string) => {
+      const done = () => setNewItems((current) => current.filter((item) => item.id !== id))
+      setNewItems((current) => current.map((item) => (item.id === id ? { ...item, name } : item)))
       outdated.current = true
       try {
         const result = await apiCall(`/page-tree/create${inLanguage}`, {
           method: 'POST',
           body: JSON.stringify({
-            type: newItem.type,
+            type,
             name,
-            parentId: stripIdPrefix(newItem.parentId),
-            ...(newItem.type === 'page' ? { collection: selectedCollection } : {}),
+            parentId: stripIdPrefix(parentId),
+            ...(type === 'page' ? { collection: selectedCollection } : {}),
           }),
         })
         const segment = result.pageSegment ?? result.pathSegment
+        // It is a row like any other now. The refresh that follows brings its URL.
+        const node: TreeNodeType = {
+          id: `${type}-${result.id}`, rawId: String(result.id), type, name, pathSegment: segment, folderId: parentId, children: [], pageCount: 0, sortOrder: 0,
+          ...(type === 'page' ? { collection: selectedCollection } : {}),
+        }
+        setSaved((current) => recalculatePageCounts(findNode(current, node.id) ? current : insertAt(current, parentId, node, 0)))
+        done()
         toast.success(
           result.collisionResolved
             ? `Created "${name}". Its URL ends in "${segment}", because the first choice was taken.`
@@ -756,46 +734,49 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
         )
       } catch (error) {
         console.error('Create failed:', error)
-        setNewItem(null)
+        done()
         toast.error(error instanceof Error ? error.message : 'Create failed')
       }
     },
-    [newItem, apiCall, inLanguage, selectedCollection],
+    [apiCall, inLanguage, selectedCollection],
   )
 
   // Open the folder a new page or folder goes into, and let it be named
-  const naming = newItem !== null && newItem.name === undefined
+  const naming = newItems.find(({ name }) => name === undefined)
   useEffect(() => {
     const tree = treeRef.current
     if (!naming || !tree) return
-    if (newItem?.parentId) tree.open(newItem.parentId)
+    const { id, parentId } = naming
+    if (parentId) tree.open(parentId)
     let current = true
     // The row is only there once the folder has opened
     const timeout = setTimeout(() => {
-      void tree.edit(NEW_NODE_ID).then((result) => {
-        if (current && result.cancelled) setNewItem(null)
+      void tree.edit(id).then((result) => {
+        if (current && result.cancelled) setNewItems((items) => items.filter((item) => item.id !== id))
       })
     })
     return () => {
       current = false
       clearTimeout(timeout)
     }
-  }, [naming, newItem?.parentId])
+  }, [naming?.id])
 
-  // Handle rename — display field only, no slug impact
+  // Handle rename — display field only, no slug impact. Returns at once: react-arborist ends the
+  // editing of whatever row is being named by the time this is done.
   const handleRename = useCallback(
-    async ({ id, name }: { id: string; name: string }) => {
+    ({ id, name }: { id: string; name: string }) => {
       const newName = name.trim()
-      if (id === NEW_NODE_ID) {
-        if (newName) await createItem(newName)
-        else setNewItem(null)
+      const item = newItems.find((other) => other.id === id)
+      if (item) {
+        if (newName) void createItem(item, newName)
+        else setNewItems((current) => current.filter((other) => other !== item))
         return
       }
       const node = findNode(data, id)
       if (!node || !newName || newName === node.name) return
-      executeRename(node, newName)
+      void executeRename(node, newName)
     },
-    [data, executeRename, createItem],
+    [data, newItems, executeRename, createItem],
   )
 
   // Handle context menu actions
@@ -844,7 +825,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
             try {
               // The tree shows one collection, but deleting a folder deletes the pages of all of them
               const { childPageCount } = await apiCall(`/page-tree/folder-impact?folderId=${rawId}`)
-              setPendingDelete({ node, pageCount: childPageCount, folderCount: countNestedItems(node).folders })
+              setPendingDelete({ node, pageCount: childPageCount, folderCount: countNestedItems(findNode(latest.current, node.id) ?? node).folders })
             } catch (error) {
               console.error('Folder impact failed:', error)
               toast.error(error instanceof Error ? error.message : 'Delete failed')
@@ -872,14 +853,17 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
           break
 
         case 'newPage':
-        case 'newFolder':
+        case 'newFolder': {
           // A search could hide the new row
           setSearch('')
-          setNewItem({
+          const id = newNodeId(nextNewItem.current++)
+          setNewItems((current) => [...current.filter(({ name }) => name !== undefined), {
+            id,
             type: action === 'newPage' ? 'page' : 'folder',
             parentId: node.id === 'root' ? null : node.type === 'folder' ? node.id : (node.folderId ?? null),
-          })
+          }])
           break
+        }
 
         case 'publish':
         case 'unpublish':
@@ -948,12 +932,12 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
         }
 
         case 'editUrl': {
-          setEditUrlState({ node, folderPath: customUrls ? null : getFolderPath(data, node.folderId) })
+          setEditUrlState({ node })
           break
         }
       }
     },
-    [data, adminRoute, apiCall, puckEnabled, getEditUrl, customUrls],
+    [data, adminRoute, apiCall, puckEnabled, getEditUrl],
   )
 
   // Execute the actual delete operation
@@ -1104,12 +1088,14 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
     setMoveToModal(null)
   }, [])
 
+  const rowOptions = useMemo(() => ({ adminRoute, puckEnabled, getEditUrl }), [adminRoute, puckEnabled, getEditUrl])
+
   const newInRoot = (action: 'newPage' | 'newFolder') =>
     handleContextAction({ id: 'root', type: 'folder', name: '', children: [], pageCount: 0, sortOrder: 0 }, action)
 
   /** What a move does to the URL, for the dialogs that ask about it. */
   const urlQuestion = (node: TreeNodeType, parentId: string | null, pageCount: number) => {
-    const { from, to } = urlsOfMove(data, node, parentId)
+    const { from, to } = urlChangeOf(data, node, parentId, pageCount)
     return (
       <>
         {node.type === 'folder'
@@ -1122,11 +1108,9 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
   const urlWarning = (node: TreeNodeType, pageCount: number) =>
     `This changes the URL${pageCount === 1 ? '' : 's'} of ${pageCount === 1 ? 'the page' : `${pageCount} pages`} in "${node.name}".`
 
-  const matches = (node: TreeNodeType, term: string) =>
-    node.name.toLowerCase().includes(term.toLowerCase()) ||
-    (node.slug?.toLowerCase().includes(term.toLowerCase()) ?? false)
-  const anyMatch = (nodes: TreeNodeType[]): boolean => nodes.some((node) => matches(node, search) || anyMatch(node.children))
-  const nothingFound = search !== '' && !anyMatch(data)
+  const matches = (node: TreeNodeType) => node.name.toLowerCase().includes(term) || Boolean(node.slug?.toLowerCase().includes(term))
+  const anyMatch = (nodes: TreeNodeType[]): boolean => nodes.some((node) => matches(node) || anyMatch(node.children))
+  const nothingFound = term !== '' && !anyMatch(data)
   const emptyStyle: React.CSSProperties = { padding: '40px', textAlign: 'center', color: 'var(--theme-elevation-600)' }
 
   return (
@@ -1259,7 +1243,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
         <EditUrlModal
           isOpen={editUrlState !== null}
           node={editUrlState?.node ?? null}
-          folderPath={editUrlState?.folderPath ?? null}
+          change={editUrlState && !customUrls ? (segment, pageCount) => urlChangeOf(data, editUrlState.node, editUrlState.node.folderId ?? null, pageCount, segment) : undefined}
           parentId={stripIdPrefix(editUrlState?.node?.folderId ?? null)}
           apiCall={apiCall}
           onSave={handleEditUrlSave}
@@ -1352,14 +1336,15 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
               {nothingFound && <div role="status" style={emptyStyle}>Nothing matches &quot;{search}&quot;.</div>}
               {/* Stays there while nothing matches, because it knows which folders are open */}
               <div style={nothingFound ? { display: 'none' } : undefined}>
+               <RowOptions.Provider value={rowOptions}>
                 <Tree
                   ref={treeRef}
                   data={sortedData}
                   childrenAccessor={getChildren}
                   onMove={handleMove}
                   onRename={handleRename}
-                  searchTerm={search}
-                  searchMatch={(node, term) => matches(node.data, term)}
+                  searchTerm={term}
+                  searchMatch={(node) => matches(node.data)}
                   width="100%"
                   height={600}
                   rowHeight={36}
@@ -1368,10 +1353,9 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
                   disableDrag={sortOption !== 'default'}
                   disableDrop={sortOption !== 'default'}
                 >
-                  {(props) => (
-                    <TreeNode {...props} adminRoute={adminRoute} puckEnabled={puckEnabled} getEditUrl={getEditUrl} />
-                  )}
+                  {Row}
                 </Tree>
+               </RowOptions.Provider>
               </div>
             </>
           )}
@@ -1390,6 +1374,13 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
   )
 }
 
+const RowOptions = createContext<Pick<PageTreeClientProps, 'adminRoute' | 'puckEnabled' | 'getEditUrl'>>({ adminRoute: '/admin' })
+
+/** Outside the tree's component: a new function on every render would replace every row, and end what is typed in one. */
+function Row(props: NodeRendererProps<TreeNodeType>) {
+  return <TreeNode {...props} {...useContext(RowOptions)} />
+}
+
 /** The box around the tree. It has the shortcuts, because react-arborist does other things with some of these keys. */
 function TreeFrame({ treeRef, onAction, children }: {
   treeRef: React.RefObject<TreeApi<TreeNodeType> | null>
@@ -1399,8 +1390,14 @@ function TreeFrame({ treeRef, onAction, children }: {
   const { openMenu } = useContextMenu()
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    const node = treeRef.current?.focusedNode
-    if (!node || node.id === NEW_NODE_ID || (e.target as Element).closest('input, button')) return
+    const tree = treeRef.current
+    const target = e.target as Element
+    if (!tree || target.closest('input, button')) return
+    // The row that has the focus. react-arborist's own idea of it is behind after a right-click or Cmd-click.
+    const id = target.closest('[role="treeitem"]')?.querySelector<HTMLElement>('[data-id]')?.dataset.id
+    const node = id ? tree.get(id) : tree.focusedNode
+    if (!node || isNewNode(node.id)) return
+    if (node.id !== tree.focusedNode?.id) tree.focus(node.id, { scroll: false })
     if (e.metaKey || e.ctrlKey || e.altKey) return
     if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) openMenu(e, node.data)
     else if (e.key === 'Enter' && node.isInternal) node.toggle()
@@ -1430,43 +1427,9 @@ function TreeFrame({ treeRef, onAction, children }: {
 
 // Helper functions for tree manipulation
 
-function findNode(nodes: TreeNodeType[], id: string): TreeNodeType | null {
-  for (const node of nodes) {
-    if (node.id === id) return node
-    const found = findNode(node.children, id)
-    if (found) return found
-  }
-  return null
-}
-
 /** Put what is being named first in its folder. */
-function insertNew(nodes: TreeNodeType[], { type, parentId, name = '' }: NewItem): TreeNodeType[] {
-  const node: TreeNodeType = { id: NEW_NODE_ID, type, name, children: [], pageCount: 0, folderId: parentId, sortOrder: 0 }
-  return parentId ? insertIntoParent(nodes, parentId, node, 0) : [node, ...nodes]
-}
-
-/** The URL of a page or folder now, and in another folder. */
-function urlsOfMove(nodes: TreeNodeType[], node: TreeNodeType, parentId: string | null): { from: string; to: string } {
-  const join = (...parts: (string | undefined)[]) => `/${parts.filter(Boolean).join('/')}`
-  const to = join(getFolderPath(nodes, parentId), node.pathSegment || node.slug?.split('/').pop())
-  return node.type === 'folder'
-    ? { from: `${join(getFolderPath(nodes, node.id))}/...`, to: `${to}/...` }
-    : { from: join(node.slug), to }
-}
-
-/** Whether there is a choice to make about the URL. A site that builds its own can always change it. */
-function changesUrl(nodes: TreeNodeType[], node: TreeNodeType, parentId: string | null, customUrls: boolean): boolean {
-  const { from, to } = urlsOfMove(nodes, node, parentId)
-  return customUrls || from !== to
-}
-
-/** The path of a folder: its own segment and those of the folders above it. */
-function getFolderPath(nodes: TreeNodeType[], id: string | null | undefined): string {
-  const segments: string[] = []
-  for (let folder = id ? findNode(nodes, id) : null; folder; folder = folder.folderId ? findNode(nodes, folder.folderId) : null) {
-    if (folder.pathSegment) segments.unshift(folder.pathSegment)
-  }
-  return segments.join('/')
+function insertNew(nodes: TreeNodeType[], { id, type, parentId, name = '' }: NewItem): TreeNodeType[] {
+  return insertAt(nodes, parentId, { id, type, name, children: [], pageCount: 0, sortOrder: 0 }, 0)
 }
 
 /**
@@ -1540,16 +1503,14 @@ function moveNodeInTree(
   // The folder can be gone by now
   if (newParentId !== null && !findNode(withoutNode, newParentId)) return nodes
 
-  // Insert at new location
-  if (newParentId === null) {
-    // Insert at root level
-    const result = [...withoutNode]
-    result.splice(index, 0, { ...nodeToMove, folderId: null })
-    return result
-  }
+  return insertAt(withoutNode, newParentId, nodeToMove, index)
+}
 
-  // Insert into parent folder
-  return insertIntoParent(withoutNode, newParentId, nodeToMove, index)
+function insertAt(nodes: TreeNodeType[], parentId: string | null, node: TreeNodeType, index: number): TreeNodeType[] {
+  if (parentId !== null) return insertIntoParent(nodes, parentId, node, index)
+  const result = [...nodes]
+  result.splice(index, 0, { ...node, folderId: null })
+  return result
 }
 
 function insertIntoParent(

@@ -5,7 +5,7 @@ import type { NodeRendererProps } from 'react-arborist'
 import type { TreeNode as TreeNodeType } from '../types.js'
 import { useContextMenu } from './ContextMenu.js'
 import { editUrlOf, type GetEditUrlFn } from './editUrl.js'
-import { NEW_NODE_ID } from './newNode.js'
+import { isNewNode } from './newNode.js'
 
 interface TreeNodeProps extends NodeRendererProps<TreeNodeType> {
   adminRoute: string
@@ -21,6 +21,7 @@ const INDENT_PER_LEVEL = 24
 function NameInput({ name, onSubmit, onCancel }: { name: string; onSubmit: (name: string) => void; onCancel: () => void }) {
   // Enter and Escape remove the input, which can count as leaving it
   const done = useRef(false)
+  const selected = useRef(false)
   const finish = (action: () => void) => {
     if (done.current) return
     done.current = true
@@ -32,7 +33,11 @@ function NameInput({ name, onSubmit, onCancel }: { name: string; onSubmit: (name
       aria-label="Name"
       defaultValue={name}
       autoFocus
-      onFocus={(e) => e.currentTarget.select()}
+      onFocus={(e) => {
+        // Not again when people come back from another window
+        if (!selected.current) e.currentTarget.select()
+        selected.current = true
+      }}
       onClick={(e) => e.stopPropagation()}
       style={{
         flex: 1,
@@ -45,6 +50,8 @@ function NameInput({ name, onSubmit, onCancel }: { name: string; onSubmit: (name
         color: 'var(--theme-elevation-800)',
       }}
       onBlur={(e) => {
+        // Another window took the focus. The name is not finished, and this input gets it back.
+        if (!document.hasFocus()) return
         const { value } = e.currentTarget
         finish(() => onSubmit(value))
       }}
@@ -67,13 +74,14 @@ export function TreeNode({ node, style, dragHandle, adminRoute, puckEnabled = fa
   const { openMenu } = useContextMenu()
   const data = node.data
   const isFolder = data.type === 'folder'
-  const isNew = data.id === NEW_NODE_ID
+  const isNew = isNewNode(data.id)
   const editUrl = isFolder || isNew ? undefined : editUrlOf(data, { adminRoute, puckEnabled, getEditUrl })
 
   return (
     <div
       ref={dragHandle}
       className="page-tree__row"
+      data-id={data.id}
       data-selected={node.isSelected || undefined}
       data-drop={node.willReceiveDrop || undefined}
       style={{
