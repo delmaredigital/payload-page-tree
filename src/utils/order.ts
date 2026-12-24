@@ -8,6 +8,11 @@ import { writeOrder } from './writeOrder.js'
 
 /** The distance between two neighbors when a folder is numbered: room for ten moves into the same gap. */
 const STEP = 1024
+/** The highest number the tree gives. Far below where whole numbers stop being exact, with room for any folder. */
+const HIGHEST = 2 ** 40
+
+/** Whether this can be a number for the order. A site can store any other in a page, and numbering its folder then replaces it. */
+export const isOrder = (value: unknown): value is number => Number.isInteger(value) && Math.abs(value as number) <= HIGHEST
 
 /**
  * Tells the hook below that the tree itself gives this document a number. It names the document, because
@@ -79,7 +84,10 @@ async function readLevel(req: PayloadRequest, { collections, folderSlug }: Level
       select: { sortOrder: true },
       where: { and: [{ folder: { equals: parentId } }, ...(req.payload.collections[collection as CollectionSlug]?.config.trash ? [{ deletedAt: { exists: false } }] : [])] },
     })
-    level.push(...docs.map(({ id, sortOrder }): Item => ({ type: collection === folderSlug ? 'folder' : 'page', collection, id, name: '', sortOrder: sortOrder ?? 0 })))
+    // Not all at once: a function takes only so many arguments, and a folder can hold more pages than that
+    for (const { id, sortOrder } of docs) {
+      level.push({ type: collection === folderSlug ? 'folder' : 'page', collection, id, name: '', sortOrder: sortOrder ?? 0 })
+    }
   }
   return level.sort(compareInLevel)
 }
@@ -173,10 +181,11 @@ async function planMove(req: PayloadRequest, options: LevelOptions, moved: Moved
   if (found) next = others[others.findIndex((item) => isSame(item, found)) + (place.before ? 0 : 1)]
   else if (place.index !== undefined) next = await findAtIndex(req, options, level, moved, parentId, place.index)
   const at = next ? others.indexOf(next) : others.length
-  // New pages have 0, so everything else stays above that
   const low = others[at - 1]?.sortOrder ?? 0
   const between = next ? Math.floor((low + next.sortOrder) / 2) : Math.floor(low) + STEP
-  return { level, sortOrder: between > low && (!next || between < next.sortOrder) ? between : undefined }
+  // New pages have 0, so what is moved always gets more than that
+  const isRoom = isOrder(between) && between > Math.max(low, 0) && (!next || between < next.sortOrder)
+  return { level, sortOrder: isRoom ? between : undefined }
 }
 
 /** Whether the folder still holds the same, with the same numbers. The names can not change where something goes any more. */
@@ -191,8 +200,10 @@ async function isAsRead(req: PayloadRequest, options: LevelOptions, parentId: st
  */
 async function makeRoom(req: PayloadRequest, options: LevelOptions, parentId: string | number | null, plan: Plan, locale?: string): Promise<void> {
   const level = await sortByName(req, options, plan.level, parentId, locale)
-  // Never a lower number than before, so that what is written from the end on is in order at any moment
-  const start = Math.max(0, ...level.map(({ sortOrder }, index) => Math.ceil(sortOrder) - (index + 1) * STEP))
+  // Never a lower number than before, so that what is written from the end on is in order at any moment, also
+  // where there are no transactions. Unless that is out of range: then from the beginning.
+  let start = level.reduce((highest, { sortOrder }, index) => Math.max(highest, Math.ceil(sortOrder) - (index + 1) * STEP), 0)
+  if (!isOrder(start + (level.length + 1) * STEP)) start = 0
   const items = level
     .map(({ collection, id, sortOrder }, index) => ({ collection, id, from: sortOrder, to: start + (index + 1) * STEP }))
     .filter(({ from, to }) => from !== to)

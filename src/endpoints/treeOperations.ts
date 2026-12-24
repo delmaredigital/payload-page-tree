@@ -6,7 +6,7 @@ import { trustedRead, userRead } from '../utils/readAccess.js'
 import { slugify } from '../utils/getFolderPath.js'
 import { getRedirectMap } from '../utils/redirectMap.js'
 import { updatePage } from '../utils/updatePage.js'
-import { FolderChanged, orderContext, saveInPlace } from '../utils/order.js'
+import { FolderChanged, isOrder, orderContext, saveInPlace } from '../utils/order.js'
 import { isBusy } from '../utils/turns.js'
 import { namedLanguage } from '../utils/namedLanguage.js'
 import {
@@ -241,6 +241,9 @@ export function createReorderHandler(options: TreeEndpointOptions): PayloadHandl
 
       if (!body?.type || !Array.isArray(body?.items) || body.items.length === 0 || body.items.some(item => !item?.id)) {
         return Response.json({ error: 'Missing required fields: type, items' }, { status: 400 })
+      }
+      if (!body.items.every(({ sortOrder }) => isOrder(sortOrder))) {
+        return Response.json({ error: 'sortOrder must be a whole number' }, { status: 400 })
       }
 
       const { type, items, collection: targetCollection } = body

@@ -112,6 +112,38 @@ describe('the order in a folder', () => {
     expect(await row('stories', items.a.id)).toEqual(before)
   })
 
+  it.each([
+    ['huge and tiny numbers', [-1e300, -1.5, 0.25, 0.5, Number.MAX_SAFE_INTEGER, 1e300]],
+    ['fractions next to each other', [0.1, 0.2, 0.3, 1.25, 1.5, 1.75]],
+    ['nothing but huge numbers', [1e300, 2e300, 3e300, 4e300, 5e300, 6e300]],
+    ['nothing but negative numbers', [-6e300, -5e300, -3000, -2, -1, -0.5]],
+    ['numbers at the end of what can be counted', [2 ** 40 - 3, 2 ** 40 - 2, 2 ** 40 - 1, 2 ** 40, 2 ** 53 - 2, 2 ** 53 - 1]],
+  ])('works in a folder with %s', async (_, orders) => {
+    const { parent, items } = await level(['a', 'b', 'c', ':d', '/e', 'f'], orders)
+    expect(await namesIn(parent)).toEqual(['a', 'b', 'c', 'd', 'e', 'f'])
+    await ok(move(items.f, parent, { before: items.b }))
+    expect(await namesIn(parent)).toEqual(['a', 'f', 'b', 'c', 'd', 'e'])
+    await ok(move(items.a, parent, { after: items.d }))
+    expect(await namesIn(parent)).toEqual(['f', 'b', 'c', 'd', 'a', 'e'])
+    await ok(move(items.c, parent, { before: items.f }))
+    await ok(move(items.f, parent))
+    expect(await namesIn(parent)).toEqual(['c', 'b', 'd', 'a', 'e', 'f'])
+    for (const { type, collection, id } of Object.values(items)) {
+      const { sortOrder } = await row(type === 'folder' ? folders : collection!, id)
+      expect(Number.isSafeInteger(Number(sortOrder))).toBe(true)
+    }
+    // New pages still come first
+    await api('POST', '/page-tree/create', { type: 'page', name: 'new', parentId: String(parent), collection: 'stories' })
+    expect((await namesIn(parent))[0]).toBe('new')
+  })
+
+  it.each([1e300, -1e300, 2 ** 53, 0.5, '3', null, undefined])('does not take %s as a number for the order', async (sortOrder) => {
+    const { items } = await level(['a', 'b'])
+    const answer = await api('POST', '/page-tree/reorder', { type: 'page', collection: 'stories', items: [{ id: String(items.a.id), sortOrder: 1 }, { id: String(items.b.id), sortOrder }] })
+    expect(answer.status).toBe(400)
+    expect((await row('stories', items.a.id)).sortOrder).toBe(0)
+  })
+
   it('puts a page at the chosen place of another folder', async () => {
     const { parent, items } = await level(['a', 'b', '/f'])
     const other = await level(['x'])

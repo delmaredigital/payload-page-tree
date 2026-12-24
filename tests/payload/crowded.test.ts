@@ -120,6 +120,36 @@ it('changes nothing when the folder can not be numbered, and does it the next ti
   expect(await titles(parent)).toEqual(['a', 'x', 'b', 'c'])
 }, 30_000)
 
+it.runIf(databaseName === 'SQLite')('keeps the order when it can not write all of the numbers, without transactions', async () => {
+  const parent = await make(folders, { name: 'Level' })
+  const names = ['a', 'b', 'c', 'd', 'e', 'f']
+  const ids: any[] = []
+  // Pages of two collections in turn, with high numbers and no room between them
+  for (const [index, title] of names.entries()) ids.push(await make(index % 2 ? 'notes' : stories, { title, folder: parent, sortOrder: 9000 + index }))
+  const shown = async () => {
+    const all: Doc[] = []
+    for (const collection of [stories, 'notes']) all.push(...((await payload.find({ overrideAccess: true, collection: collection as never, where: { folder: { equals: parent } }, limit: 0 })).docs as Doc[]))
+    return all.sort((a, b) => a.sortOrder - b.sortOrder).map(({ title }) => title)
+  }
+  const db = payload.db as any
+  const original = db.execute
+  for (let writes = 1; writes < 8; writes++) {
+    let left = writes
+    db.execute = function (this: unknown, args: Doc) {
+      if (args.raw?.startsWith('update') && left-- <= 0) throw new Error('The disk is full')
+      return original.call(this, args)
+    }
+    try {
+      const { status } = await move(ids[4], parent, ids[2])
+      expect(status).toBe(500)
+    } finally {
+      db.execute = original
+    }
+    expect(await shown()).toEqual(names)
+    for (const [index, id] of ids.entries()) await payload.db.updateOne({ collection: (index % 2 ? 'notes' : stories) as never, id, data: { sortOrder: 9000 + index }, returning: false })
+  }
+})
+
 describe('drafts and copies', () => {
   it('have the order too, once the folder was numbered', async () => {
     const { parent, ids } = await level(['a', 'b', 'c', 'd'])
