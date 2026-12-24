@@ -66,7 +66,7 @@ export function pageTreePlugin(pluginOptions: PageTreePluginConfig = {}) {
   const {
     enabled: adminViewEnabled = true,
     path: adminViewPath = '/page-tree',
-    navLabel = 'Page Tree',
+    navLabel,
   } = adminView
 
   const folderFieldName = FOLDER_FIELD

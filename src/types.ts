@@ -105,8 +105,8 @@ export interface PageTreePluginConfig {
      */
     enabled?: boolean
     /**
-     * Navigation label for the Page Tree link
-     * @default 'Page Tree'
+     * Label of a navigation group for the Page Tree link.
+     * Without one the link stands by itself.
      */
     navLabel?: string
     /**
