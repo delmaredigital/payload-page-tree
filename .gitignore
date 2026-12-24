@@ -1,6 +1,9 @@
 # Dependencies
 node_modules
 
+# Installed by scripts/install-payload-minimum.mjs
+compat/payload-3-minimum
+
 # Build output
 dist/
 

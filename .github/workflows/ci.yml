@@ -40,7 +40,7 @@ jobs:
 
       - run: pnpm build
 
-  # The same tests against the oldest Payload 3 this plugin takes, pinned by compat/payload-3-minimum.
+  # The same tests against the oldest Payload 3 in our peerDependencies.
   payload-3-minimum:
     name: Oldest Payload 3
     runs-on: ubuntu-latest
@@ -57,14 +57,11 @@ jobs:
         with:
           node-version: '24'
           cache: 'pnpm'
-          cache-dependency-path: |
-            pnpm-lock.yaml
-            compat/payload-3-minimum/pnpm-lock.yaml
 
       - run: pnpm install --frozen-lockfile
 
-      - run: pnpm install --frozen-lockfile --ignore-workspace
-        working-directory: compat/payload-3-minimum
+      # Its own step, so that a failed install is not taken for a failed test
+      - run: node scripts/install-payload-minimum.mjs
 
       - run: pnpm test:payload-3-minimum
 

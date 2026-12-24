@@ -43,7 +43,7 @@
     "prepublishOnly": "pnpm build",
     "test": "vitest run",
     "test:payload-4": "PAYLOAD_MAJOR=4 PAYLOAD_DISABLE_DEPENDENCY_CHECKER=true vitest run",
-    "test:payload-3-minimum": "PAYLOAD_MAJOR=3-minimum PAYLOAD_DISABLE_DEPENDENCY_CHECKER=true vitest run",
+    "test:payload-3-minimum": "node scripts/install-payload-minimum.mjs && PAYLOAD_MAJOR=3-minimum PAYLOAD_DISABLE_DEPENDENCY_CHECKER=true vitest run",
     "test:postgres": "sh scripts/test-postgres.sh",
     "test:mongodb": "sh scripts/test-mongodb.sh",
     "typecheck": "tsc --noEmit --emitDeclarationOnly false",
