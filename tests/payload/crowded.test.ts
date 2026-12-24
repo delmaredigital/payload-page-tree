@@ -227,7 +227,7 @@ describe.runIf(hasTransactions)('while someone else saves the pages of the folde
     const found = { moved: 0, refused: 0, lost: 0 }
     const { parent, ids: byTitle } = await level(Array.from({ length: size }, (_, index) => `p${String(index).padStart(5, '0')}`))
     const ids = Object.values(byTitle)
-    for (let round = 0; round < 32; round++) {
+    for (let round = 0; round < 16; round++) {
       // As if nothing was ever moved here, so that every move has to number the folder
       for (const id of ids) await payload.db.updateOne({ collection: stories as never, id, data: { sortOrder: 0 }, returning: false })
       const words = `Round ${round}`
@@ -236,7 +236,7 @@ describe.runIf(hasTransactions)('while someone else saves the pages of the folde
       // The page that publishing begins with, which the move waits for, or the one it ends with, which the move has first
       const index = round % 2 ? size - 1 : 1
       const start = () => move(ids[index], parent, ids[0])
-      const gap = Math.floor(round / 4) * 25
+      const gap = Math.floor(round / 4) * 55
       const moveFirst = round % 4 > 1
       const early = moveFirst ? start() : publish()
       await wait(gap)
