@@ -20,7 +20,7 @@ A Payload CMS plugin that extends the built-in folders feature to auto-generate 
 pnpm add @delmaredigital/payload-page-tree
 ```
 
-Works on Payload 3 (from 3.40.0) and on Payload 4, which is still a beta (from 4.0.0-beta.15).
+Works on Payload 3 (from 3.54.0) and on Payload 4, which is still a beta (from 4.0.0-beta.15).
 
 ## Quick Start
 

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs the tests that use a database on a throwaway MongoDB of our own, on a free port, and stops it afterwards.
 # Takes `mongod` from the path, or from MONGOD. A replica set, which has transactions, unless STANDALONE is set.
-# PAYLOAD_MAJOR=4 runs them on Payload 4.
+# PAYLOAD_MAJOR=4 runs them on Payload 4, and PAYLOAD_MAJOR=3-minimum on the oldest Payload 3 this plugin takes.
 set -eu
 dir=$(mktemp -d "${TMPDIR:-/tmp}/payload-page-tree-mongodb.XXXXXX")
 port=$(node -e "const s=require('net').createServer().listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})")

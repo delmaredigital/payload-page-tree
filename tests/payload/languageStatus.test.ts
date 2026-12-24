@@ -32,7 +32,8 @@ const look = async (id: number) => {
   return { live: await read(false), newest: await read(true) }
 }
 
-it.each(['en', 'es', 'all'])('keeps a draft of one language out of the live page of another (%s)', async (locale) => {
+// Payload 3.54 does not have the experiment yet
+it.skipIf(process.env.PAYLOAD_MAJOR === '3-minimum').each(['en', 'es', 'all'])('keeps a draft of one language out of the live page of another (%s)', async (locale) => {
   const { id } = (await payload.create({ overrideAccess: true, collection: news, locale: 'en', data: { title: 'Live', intro: 'Live', _status: 'published' } as never })) as Doc
   // Only a draft in Spanish, but with a change to a field that the languages share
   await payload.update({ overrideAccess: true, collection: news, id, locale: 'es', draft: true, data: { title: 'Secreto', intro: 'Secret' } as never })

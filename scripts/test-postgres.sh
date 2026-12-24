@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs the tests that use a database on a throwaway Postgres of our own, on a free port, and stops it afterwards.
-# PAYLOAD_MAJOR=4 runs them on Payload 4.
+# PAYLOAD_MAJOR=4 runs them on Payload 4, and PAYLOAD_MAJOR=3-minimum on the oldest Payload 3 this plugin takes.
 set -eu
 dir=$(mktemp -d "${TMPDIR:-/tmp}/payload-page-tree-pg.XXXXXX")
 port=$(node -e "const s=require('net').createServer().listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})")

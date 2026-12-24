@@ -40,6 +40,40 @@ jobs:
 
       - run: pnpm build
 
+  # The same tests against the oldest Payload 3 this plugin takes, pinned by compat/payload-3-minimum.
+  payload-3-minimum:
+    name: Oldest Payload 3
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 9
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            compat/payload-3-minimum/pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm install --frozen-lockfile --ignore-workspace
+        working-directory: compat/payload-3-minimum
+
+      - run: pnpm test:payload-3-minimum
+
+      - run: ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1 >> "$GITHUB_PATH"
+
+      - run: pnpm test:postgres
+        env:
+          PAYLOAD_MAJOR: '3-minimum'
+
   # The same source and tests against Payload 4, pinned by compat/payload-4.
   payload-4:
     name: Payload 4

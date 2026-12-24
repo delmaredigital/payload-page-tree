@@ -51,7 +51,11 @@ export async function client(config: SanitizedConfig, payload: Payload, payloadI
     await payload.create({ overrideAccess: true, collection, data: { ...login, ...(collection === 'users' ? { role: name } : {}) } as never })
     tokens[name] = (await payload.login({ collection, data: login })).token!
   }
+  // The router of the oldest Payload this plugin takes has no `payloadInstanceCacheKey`, and always asks for the site named "default"
+  const sites = process.env.PAYLOAD_MAJOR === '3-minimum' && (globalThis as { _payload?: Map<string, unknown> })._payload
+  const site = sites && sites.get(payloadInstanceCacheKey ?? 'default')
   return async (method: string, path: string, body?: unknown, as: keyof typeof tokens | null = 'editor') => {
+    if (sites) sites.set('default', site)
     const response = await handleEndpoints({
       config,
       payloadInstanceCacheKey,
