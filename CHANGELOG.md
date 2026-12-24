@@ -2,6 +2,31 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+Run `payload generate:importmap` after updating, for the previous URLs on a page's edit screen. Without it that list still works, but its rows are numbered as before. There is no migration, and your config stays as it is.
+
+### Changed
+
+- **A page's title is a link**: One click opens the page for editing, and Cmd/Ctrl-click opens it in a new tab. A click anywhere else in the row still selects it. The link and the Enter key follow `getEditUrl` too; before, only the menu did.
+- **One menu per row**: The “⋯” button opens the same menu as a right-click, so everything can be done on a phone or tablet. It replaces the four small icons in every row. “Expand All” and “Collapse All” are only above the tree now.
+- **Quieter rows**: Only drafts are marked. Folders no longer have a gray bar with a stripe. A folder lights up when you hold something over it to drop it in.
+- **New pages and folders get their name first**: “New Page” opens an empty row in the right folder. The page is created once you have typed its name, and its URL comes from that name; Escape creates nothing. Before, a page “New Page” with the URL `new-page` was there at once, and kept that URL when you renamed it.
+- **Folders stay open**: Creating, duplicating, and changing or restoring a URL reloaded the whole page, which closed every folder.
+- **Moves show the result**: The question whether to update the URL shows it before and after. If the URL would stay the same, there is no question. Sites with their own `buildSlug` only see the current one.
+- **Safer deletes**: Deleting a folder counts the pages of every collection in it, not only of the one on screen, because all of them are deleted. The focus starts on Cancel, so Enter alone deletes nothing.
+- **On the edit screen of a page**: “Page Segment” is now called “Last Part of the URL” and comes right after the slug it belongs to, and “Slug History” is called “Previous URLs” and shows each one without opening it. The fields, their names and their data are the same.
+- **In the navigation**: The link is called “Page Tree”, like the screen it opens, and stands by itself unless you set `adminView.navLabel`.
+- **Plainer words**: Messages and labels say “URL” instead of “slug”, “segment” or “cascade”, and buttons name what the collection holds, such as “New Post”.
+
+### Fixed
+
+- **Keyboard shortcuts**: After a click or the arrow keys, F2 and Delete did nothing, and Enter renamed a page instead of opening it. They now do what the line below the tree says. Shift+F10 opens the menu, which works with the arrow keys and Escape.
+- **Narrow screens**: Long titles are shortened instead of pushing the rest of the row off the screen, and dialogs fit on a phone.
+- **A search without results** says so instead of showing an empty box.
+- **Edit URL** no longer changes size while it looks up a folder's pages.
+- **The breadcrumb** at the top still named the screen you came from, and nothing showed that the tree was loading.
+
 ## [0.5.1] - 2026-12-24
 
 ### Fixed
