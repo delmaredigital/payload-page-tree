@@ -21,6 +21,8 @@ interface ConfirmationModalProps {
   onCancel: () => void
   /** Custom action buttons - if provided, replaces the confirm button */
   actions?: ActionButton[]
+  /** What the message needs is not there yet: the buttons don't work, only Cancel does. */
+  waiting?: boolean
   /** The exact text someone must type before the action buttons work. Cancel always works. */
   typeToConfirm?: string
 }
@@ -34,6 +36,7 @@ export function ConfirmationModal({
   onConfirm,
   onCancel,
   actions,
+  waiting = false,
   typeToConfirm,
 }: ConfirmationModalProps) {
   const cancelRef = useRef<HTMLButtonElement>(null)
@@ -54,7 +57,7 @@ export function ConfirmationModal({
 
   if (!isOpen) return null
 
-  const disabled = typeToConfirm !== undefined && typedText !== typeToConfirm
+  const disabled = waiting || (typeToConfirm !== undefined && typedText !== typeToConfirm)
   const buttons = actions ?? [{ label: confirmLabel, onClick: () => onConfirm?.(), variant: danger ? 'danger' as const : 'primary' as const }]
 
   return (

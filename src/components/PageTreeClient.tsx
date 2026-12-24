@@ -49,9 +49,17 @@ function formatCollectionName(slug: string): string {
 interface PendingMove {
   dragIds: string[]
   parentId: string | null
-  index: number
+  /** The row it goes in front of. `null` for the end. */
+  before: TreeNodeType | null
   node: TreeNodeType
   affectedCount: number
+}
+
+/** A question that needs the number of pages in a folder. It is there from the start, so that nothing else can be asked or typed until then. */
+interface Counting {
+  title: string
+  danger?: boolean
+  actions: { label: string; variant: 'primary' | 'secondary' | 'danger' }[]
 }
 
 interface PendingMoveConfirmation {
@@ -93,7 +101,7 @@ interface BulkMoveItem {
   dragId: string
   node: TreeNodeType
   parentId: string | null
-  index: number
+  before: TreeNodeType | null
   requiresConfirmation: boolean
   affectedCount: number
 }
@@ -101,8 +109,6 @@ interface BulkMoveItem {
 interface PendingBulkMove {
   items: BulkMoveItem[]
   currentIndex: number
-  parentId: string | null
-  baseIndex: number
 }
 
 interface MoveToState {
@@ -237,6 +243,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
   const term = search.trim().toLowerCase()
   const [sortOption, setSortOption] = useState<SortOption>('default')
   const treeRef = useRef<TreeApi<TreeNodeType>>(null)
+  const [counting, setCounting] = useState<Counting | null>(null)
   const [pendingMove, setPendingMove] = useState<PendingMove | null>(null)
   const [pendingMoveConfirmation, setPendingMoveConfirmation] =
     useState<PendingMoveConfirmation | null>(null)
@@ -294,6 +301,8 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
       const response = await request
       const result = await response.json()
 
+      // Someone else changed the same folder, so show it as it is now
+      if (response.status === 409) outdated.current = true
       if (!response.ok || result.error) {
         throw new Error(result.error || 'Operation failed')
       }
@@ -333,11 +342,11 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
     async (
       dragIds: string[],
       parentId: string | null,
-      index: number,
+      before: TreeNodeType | null,
       node: TreeNodeType,
       updateSlugs: boolean = false,
     ) => {
-      const move: Move = { id: dragIds[0], parentId, index }
+      const move: Move = { id: dragIds[0], parentId, before: before?.id ?? null }
       setMoves((current) => [...current, move])
       if (updateSlugs) outdated.current = true
 
@@ -351,7 +360,8 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
             ...(node.type === 'page' ? { collection: node.collection } : {}),
             newParentId: stripIdPrefix(parentId),
             ...(parentId ? { newParentType: parentId.startsWith('page-') ? 'page' : 'folder' } : {}),
-            newIndex: index,
+            ...(before ? { before: { type: before.type, id: getRawId(before), collection: before.collection } } : {}),
+            ...(locale ? { locale } : {}),
             updateSlugs,
           }),
         })
@@ -370,7 +380,33 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
         setMoves((current) => current.filter((other) => other !== move))
       }
     },
-    [apiCall],
+    [apiCall, locale],
+  )
+
+  // Ask how many pages folders have, in every collection. The answer only counts while its question is still open.
+  const asked = useRef<Counting | null>(null)
+  const stopCounting = useCallback(() => {
+    asked.current = null
+    setCounting(null)
+  }, [])
+  const countPages = useCallback(
+    async (folders: TreeNodeType[], question: Counting, then: (counts: Map<string, number>) => void) => {
+      asked.current = question
+      setCounting(question)
+      try {
+        const counts = await Promise.all(folders.map(async (folder) =>
+          [folder.id, (await apiCall(`/page-tree/folder-impact?folderId=${getRawId(folder)}`)).childPageCount as number] as const))
+        if (asked.current !== question) return
+        stopCounting()
+        then(new Map(counts))
+      } catch (error) {
+        if (asked.current !== question) return
+        stopCounting()
+        console.error('Folder impact failed:', error)
+        toast.error(error instanceof Error ? error.message : 'The pages could not be counted')
+      }
+    },
+    [apiCall, stopCounting],
   )
 
   // Handle drag-and-drop move (supports multi-select)
@@ -385,18 +421,26 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
       index: number
     }) => {
       if (parentId && (isNewNode(parentId) || findNode(latest.current, parentId)?.type === 'page')) return
-      const nodes = dragIds.flatMap((id) => (isNewNode(id) ? [] : (findNode(latest.current, id) ?? [])))
+      const rows = () => dragIds.flatMap((id) => (isNewNode(id) ? [] : (findNode(latest.current, id) ?? [])))
+      const nodes = rows()
       if (nodes.length === 0) return
       const goesElsewhere = (node: TreeNodeType) => (node.folderId ?? null) !== parentId
+      const before = rowFrom(latest.current, parentId, index, dragIds)
+      if (nodes.length === 1 && !goesElsewhere(nodes[0])) {
+        const level = levelOf(latest.current, parentId)
+        // Dropped where it was
+        if (rowFrom(latest.current, parentId, level.indexOf(nodes[0]) + 1, dragIds) === before) return
+      }
 
-      const move = (pagesIn: Map<TreeNodeType, number>) => {
-        const itemsToMove: BulkMoveItem[] = nodes.map((node, i) => {
-          const affectedCount = node.type === 'page' ? 1 : (pagesIn.get(node) ?? 0)
+      const move = (pagesIn: Map<string, number>) => {
+        const itemsToMove: BulkMoveItem[] = rows().map((node) => {
+          const affectedCount = node.type === 'page' ? 1 : (pagesIn.get(node.id) ?? 0)
           return {
             dragId: node.id,
             node,
             parentId,
-            index: index + i,
+            // The same for all of them, which keeps them in their order
+            before,
             affectedCount,
             // Its order alone never changes a URL
             requiresConfirmation: goesElsewhere(node) && affectedCount > 0 &&
@@ -406,31 +450,29 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
 
         if (itemsToMove.length === 1) {
           const [{ node, requiresConfirmation, affectedCount }] = itemsToMove
-          if (requiresConfirmation) setPendingMove({ dragIds: [node.id], parentId, index, node, affectedCount })
-          else executeMove([node.id], parentId, index, node)
+          if (requiresConfirmation) setPendingMove({ dragIds: [node.id], parentId, before, node, affectedCount })
+          else executeMove([node.id], parentId, before, node)
           return
         }
 
         // Those before the first question need none
         const firstQuestion = itemsToMove.findIndex(item => item.requiresConfirmation)
         for (const item of firstQuestion < 0 ? itemsToMove : itemsToMove.slice(0, firstQuestion)) {
-          executeMove([item.dragId], item.parentId, item.index, item.node, false)
+          executeMove([item.dragId], item.parentId, item.before, item.node, false)
         }
-        if (firstQuestion < 0) toast.success(`Moved ${itemsToMove.length} items`)
-        else setPendingBulkMove({ items: itemsToMove, currentIndex: firstQuestion, parentId, baseIndex: index })
+        if (firstQuestion >= 0) setPendingBulkMove({ items: itemsToMove, currentIndex: firstQuestion })
+        else if (itemsToMove.length > 0) toast.success(`Moved ${itemsToMove.length} items`)
       }
 
       // The tree shows one collection, but the URLs of a folder's pages change in all of them
       const folders = nodes.filter((node) => node.type === 'folder' && goesElsewhere(node))
       if (folders.length === 0) return move(new Map())
-      Promise.all(folders.map(async (folder) =>
-        [folder, (await apiCall(`/page-tree/folder-impact?folderId=${getRawId(folder)}`)).childPageCount as number] as const,
-      )).then((counts) => move(new Map(counts)), (error) => {
-        console.error('Folder impact failed:', error)
-        toast.error(error instanceof Error ? error.message : 'Move failed')
-      })
+      void countPages(folders, {
+        title: nodes.length === 1 ? `Move "${nodes[0].name}"` : `Move ${nodes.length} items`,
+        actions: [{ label: 'Keep existing URL', variant: 'secondary' }, { label: 'Update URL', variant: 'primary' }],
+      }, move)
     },
-    [apiCall, executeMove, customUrls],
+    [countPages, executeMove, customUrls],
   )
 
   // Confirm move operation
@@ -465,7 +507,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
       executeMove(
         pendingMove.dragIds,
         pendingMove.parentId,
-        pendingMove.index,
+        pendingMove.before,
         pendingMove.node,
         updateSlugs,
       )
@@ -483,7 +525,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
   const confirmMoveTypeGate = useCallback(() => {
     if (!pendingMoveConfirmation) return
     const { pendingMove: pm } = pendingMoveConfirmation
-    executeMove(pm.dragIds, pm.parentId, pm.index, pm.node, true)
+    executeMove(pm.dragIds, pm.parentId, pm.before, pm.node, true)
     setPendingMoveConfirmation(null)
   }, [pendingMoveConfirmation, executeMove])
 
@@ -501,7 +543,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
       while (nextIndex < bulk.items.length) {
         if (bulk.items[nextIndex].requiresConfirmation) break
         const item = bulk.items[nextIndex]
-        executeMove([item.dragId], item.parentId, item.index, item.node, false)
+        executeMove([item.dragId], item.parentId, item.before, item.node, false)
         nextIndex++
       }
 
@@ -553,7 +595,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
       executeMove(
         [currentItem.dragId],
         currentItem.parentId,
-        currentItem.index,
+        currentItem.before,
         currentItem.node,
         updateSlugs,
       )
@@ -572,7 +614,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
         const remainingCount = pendingBulkMove.items.length - pendingBulkMove.currentIndex
         for (let i = pendingBulkMove.currentIndex; i < pendingBulkMove.items.length; i++) {
           const item = pendingBulkMove.items[i]
-          executeMove([item.dragId], item.parentId, item.index, item.node, false)
+          executeMove([item.dragId], item.parentId, item.before, item.node, false)
         }
         setPendingBulkMove(null)
         toast.success(`Moved ${remainingCount} item${remainingCount > 1 ? 's' : ''}`)
@@ -602,7 +644,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
           itemsToGate.push(item)
         } else {
           const shouldUpdate = item.requiresConfirmation ? true : false
-          executeMove([item.dragId], item.parentId, item.index, item.node, shouldUpdate)
+          executeMove([item.dragId], item.parentId, item.before, item.node, shouldUpdate)
         }
       }
 
@@ -628,7 +670,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
     const { current, queue, resumeBulk } = pendingBulkMoveTypeGate
 
     // Execute the current gated move
-    executeMove([current.dragId], current.parentId, current.index, current.node, true)
+    executeMove([current.dragId], current.parentId, current.before, current.node, true)
 
     // Pop next from gate queue
     if (queue.length > 0) {
@@ -822,14 +864,9 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
 
         case 'delete':
           if (node.type === 'folder') {
-            try {
-              // The tree shows one collection, but deleting a folder deletes the pages of all of them
-              const { childPageCount } = await apiCall(`/page-tree/folder-impact?folderId=${rawId}`)
-              setPendingDelete({ node, pageCount: childPageCount, folderCount: countNestedItems(findNode(latest.current, node.id) ?? node).folders })
-            } catch (error) {
-              console.error('Folder impact failed:', error)
-              toast.error(error instanceof Error ? error.message : 'Delete failed')
-            }
+            // The tree shows one collection, but deleting a folder deletes the pages of all of them
+            await countPages([node], { title: `Delete "${node.name}"?`, danger: true, actions: [{ label: 'Delete', variant: 'danger' }] }, (counts) =>
+              setPendingDelete({ node, pageCount: counts.get(node.id) ?? 0, folderCount: countNestedItems(findNode(latest.current, node.id) ?? node).folders }))
           } else {
             setPendingDelete({ node, pageCount: 0, folderCount: 0 })
           }
@@ -891,14 +928,11 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
 
         case 'regenerateSlugs':
           if (node.type === 'folder') {
-            try {
-              const { childPageCount } = await apiCall(`/page-tree/folder-impact?folderId=${rawId}`)
-              if (childPageCount === 0) toast.info(`There are no pages in "${node.name}"`)
-              else setPendingRegenerate({ node, pageCount: childPageCount })
-            } catch (error) {
-              console.error('Folder impact failed:', error)
-              toast.error(error instanceof Error ? error.message : 'Regenerate URLs failed')
-            }
+            await countPages([node], { title: `Regenerate the URLs in "${node.name}"?`, actions: [{ label: 'Regenerate', variant: 'primary' }] }, (counts) => {
+              const pageCount = counts.get(node.id) ?? 0
+              if (pageCount === 0) toast.info(`There are no pages in "${node.name}"`)
+              else setPendingRegenerate({ node, pageCount })
+            })
           }
           break
 
@@ -937,7 +971,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
         }
       }
     },
-    [data, adminRoute, apiCall, puckEnabled, getEditUrl],
+    [data, adminRoute, apiCall, countPages, puckEnabled, getEditUrl],
   )
 
   // Execute the actual delete operation
@@ -1093,9 +1127,13 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
   const newInRoot = (action: 'newPage' | 'newFolder') =>
     handleContextAction({ id: 'root', type: 'folder', name: '', children: [], pageCount: 0, sortOrder: 0 }, action)
 
+  /** A dialog can be open while an earlier change arrives. */
+  const asItIsNow = (node: TreeNodeType) => findNode(data, node.id) ?? node
+  const editUrlNode = editUrlState && asItIsNow(editUrlState.node)
+
   /** What a move does to the URL, for the dialogs that ask about it. */
   const urlQuestion = (node: TreeNodeType, parentId: string | null, pageCount: number) => {
-    const { from, to } = urlChangeOf(data, node, parentId, pageCount)
+    const { from, to } = urlChangeOf(data, asItIsNow(node), parentId, pageCount)
     return (
       <>
         {node.type === 'folder'
@@ -1129,6 +1167,17 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
       />
 
       <div>
+        {/* A question about a folder, until its pages are counted */}
+        <ConfirmationModal
+          isOpen={counting !== null}
+          title={counting?.title ?? ''}
+          message="Counting…"
+          waiting
+          danger={counting?.danger}
+          onCancel={stopCounting}
+          actions={counting?.actions.map((action) => ({ ...action, onClick: () => {} }))}
+        />
+
         {/* Move Confirmation Modal (single item) */}
         <ConfirmationModal
           isOpen={pendingMove !== null}
@@ -1242,9 +1291,9 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
         {/* Edit URL Modal */}
         <EditUrlModal
           isOpen={editUrlState !== null}
-          node={editUrlState?.node ?? null}
-          change={editUrlState && !customUrls ? (segment, pageCount) => urlChangeOf(data, editUrlState.node, editUrlState.node.folderId ?? null, pageCount, segment) : undefined}
-          parentId={stripIdPrefix(editUrlState?.node?.folderId ?? null)}
+          node={editUrlNode}
+          change={editUrlNode && !customUrls ? (segment, pageCount) => urlChangeOf(data, editUrlNode, editUrlNode.folderId ?? null, pageCount, segment) : undefined}
+          parentId={stripIdPrefix(editUrlNode?.folderId ?? null)}
           apiCall={apiCall}
           onSave={handleEditUrlSave}
           onCancel={closeEditUrl}
@@ -1484,18 +1533,29 @@ function updateNodeInTree(
 interface Move {
   id: string
   parentId: string | null
-  index: number
+  /** The row it goes in front of. `null` for the end. */
+  before: string | null
 }
 
-function applyMove(nodes: TreeNodeType[], { id, parentId, index }: Move): TreeNodeType[] {
-  return recalculatePageCounts(moveNodeInTree(nodes, id, parentId, index))
+const levelOf = (nodes: TreeNodeType[], parentId: string | null) => (parentId === null ? nodes : findNode(nodes, parentId)?.children ?? [])
+
+/**
+ * The first row from this index on that a moved one can go in front of. Not one that moves along or does not
+ * exist yet, nor one that is only shown at the top because this user can't see its folder.
+ */
+function rowFrom(nodes: TreeNodeType[], parentId: string | null, index: number, dragIds: string[]): TreeNodeType | null {
+  return levelOf(nodes, parentId).slice(index).find(({ id, folderId }) => !dragIds.includes(id) && !isNewNode(id) && (folderId ?? null) === parentId) ?? null
+}
+
+function applyMove(nodes: TreeNodeType[], { id, parentId, before }: Move): TreeNodeType[] {
+  return recalculatePageCounts(moveNodeInTree(nodes, id, parentId, before))
 }
 
 function moveNodeInTree(
   nodes: TreeNodeType[],
   nodeId: string,
   newParentId: string | null,
-  index: number,
+  before: string | null,
 ): TreeNodeType[] {
   const nodeToMove = findNode(nodes, nodeId)
   if (!nodeToMove) return nodes
@@ -1503,7 +1563,9 @@ function moveNodeInTree(
   // The folder can be gone by now
   if (newParentId !== null && !findNode(withoutNode, newParentId)) return nodes
 
-  return insertAt(withoutNode, newParentId, nodeToMove, index)
+  const level = levelOf(withoutNode, newParentId)
+  const at = level.findIndex(({ id }) => id === before)
+  return insertAt(withoutNode, newParentId, nodeToMove, at < 0 ? level.length : at)
 }
 
 function insertAt(nodes: TreeNodeType[], parentId: string | null, node: TreeNodeType, index: number): TreeNodeType[] {

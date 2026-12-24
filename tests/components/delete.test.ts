@@ -79,15 +79,15 @@ it.each(['page', 'folder'] as const)('sends the selected %s through the real del
 
 
 it('sends the page collection through the drag-and-drop move callback', async () => {
-  const node: TreeNode = { id: 'posts-1', rawId: '1', type: 'page', collection: 'posts', name: 'Selected', children: [], pageCount: 0, sortOrder: 0, folderId: null }
+  const node = (rawId: string): TreeNode => ({ id: `page-${rawId}`, rawId, type: 'page', collection: 'posts', name: rawId, children: [], pageCount: 0, sortOrder: 0, folderId: null })
   const fetch = vi.fn(async () => Response.json({ success: true }))
   vi.stubGlobal('fetch', fetch)
-  const root = PageTreeClient({ treeData: [node], collections: ['pages', 'posts'], selectedCollection: 'posts', adminRoute: '/admin' })
-  await findElement(root, Tree).props.onMove({ dragIds: [node.id], parentId: null, index: 2 })
+  const root = PageTreeClient({ treeData: ['1', '2', '3'].map(node), collections: ['pages', 'posts'], selectedCollection: 'posts', adminRoute: '/admin', locale: 'es' })
+  await findElement(root, Tree).props.onMove({ dragIds: ['page-1'], parentId: null, index: 2 })
   await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
   const [path, init] = fetch.mock.calls[0] as unknown as [string, RequestInit]
   expect(path).toBe('/api/page-tree/move')
-  expect(JSON.parse(init.body as string)).toMatchObject({ type: 'page', id: '1', collection: 'posts', newIndex: 2 })
+  expect(JSON.parse(init.body as string)).toEqual({ type: 'page', id: '1', collection: 'posts', newParentId: null, before: { type: 'page', id: '3', collection: 'posts' }, locale: 'es', updateSlugs: false })
 })
 
 it.each([['es', '/api/page-tree/rename?locale=es'], [undefined, '/api/page-tree/rename']])('saves a new name in the language the tree shows (%s)', async (locale, expected) => {
@@ -135,7 +135,10 @@ function pagesOf(names: string[], fetch: (...args: any[]) => Promise<Response>) 
     hooks.index = 0
     return findElement(PageTreeClient({ treeData, collections: ['pages'], selectedCollection: 'pages', adminRoute: '/admin' }), Tree).props
   }
-  return { move: (id: string, index: number) => tree().onMove({ dragIds: [`pages-${id}`], parentId: 'folder-1', index }), shown: () => tree().data[0].children.map(({ name }: TreeNode) => name) }
+  const shown = (): string[] => tree().data[0].children.map(({ name }: TreeNode) => name)
+  // react-arborist gives the place between the rows as they are, so further down the moved row still counts
+  const move = (id: string, to: number) => tree().onMove({ dragIds: [`pages-${id}`], parentId: 'folder-1', index: to > shown().indexOf(id) ? to + 1 : to })
+  return { move, shown, tree }
 }
 
 it('shows a move at once, and puts the page back where it was when the server refuses it', async () => {
@@ -162,7 +165,7 @@ it('sends changes one at a time, in order, and goes on after one fails', async (
     expect(fetch).toHaveBeenCalledTimes(sent)
     answers[sent - 1](results[sent - 1]())
   }
-  expect(fetch.mock.calls.map(([, init]) => JSON.parse(init.body as string)).map(({ id, newIndex }) => [id, newIndex])).toEqual([['a', 1], ['a', 0], ['b', 0]])
+  expect(fetch.mock.calls.map(([, init]) => JSON.parse(init.body as string)).map(({ id, before }) => [id, before?.id])).toEqual([['a', undefined], ['a', 'b'], ['b', 'a']])
 })
 
 const accepted = () => Response.json({ success: true })
@@ -376,7 +379,7 @@ it('counts the pages of a folder after the moves before it have been saved', asy
   tree().onMove({ dragIds: ['page-3'], parentId: 'folder-2', index: 0 })
   const asked = act(legal(), 'delete')
   await settle()
-  expect(dialog()).toBeUndefined()
+  expect(dialog()).toMatchObject({ message: 'Counting…', waiting: true, title: 'Delete "legal"?' })
   release()
   await asked
   expect(dialog().message).toContain('3 pages')
@@ -404,5 +407,103 @@ it("asks about a folder's pages in other collections too", async () => {
   await settle()
   expect(fetch).toHaveBeenCalledTimes(1)
   // This list doesn't show them, so it can't say what their URLs are now
-  expect(findElement(dialog().message, UrlChange).props).toEqual({ from: { words: 'different URLs' }, to: '/legal/...' })
+  expect(findElement(dialog().message, UrlChange).props).toEqual({ from: { words: 'the URLs they have now' }, to: '/legal/...' })
+})
+
+it('sends nothing when a page is dropped where it was', async () => {
+  const fetch = vi.fn(async () => accepted())
+  const { tree, shown } = pagesOf(['a', 'b', 'c'], fetch)
+  // Just above and just below itself
+  for (const index of [1, 2]) tree().onMove({ dragIds: ['pages-b'], parentId: 'folder-1', index })
+  await settle()
+  expect(shown()).toEqual(['a', 'b', 'c'])
+  expect(fetch).not.toHaveBeenCalled()
+})
+
+it('keeps several pages in their order when they are dropped together', async () => {
+  const fetch = vi.fn(async (_path: string, _init: RequestInit) => accepted())
+  const { tree, shown } = pagesOf(['a', 'b', 'c', 'd', 'e'], fetch)
+  // One of them is the row right below the place they are dropped at
+  tree().onMove({ dragIds: ['pages-a', 'pages-d'], parentId: 'folder-1', index: 3 })
+  await settle()
+  expect(shown()).toEqual(['b', 'c', 'a', 'd', 'e'])
+  expect(fetch.mock.calls.map(([, init]) => JSON.parse(init.body as string).before.id)).toEqual(['e', 'e'])
+})
+
+it('goes to the end where only folders of someone else follow, which are shown at the top', async () => {
+  const { tree, fetch, serverSends } = nestedTree()
+  const page = (id: string, folderId: string | null): TreeNode => ({ id: `page-${id}`, rawId: id, type: 'page', collection: 'pages', name: id, slug: id, children: [], pageCount: 0, sortOrder: 0, folderId })
+  serverSends([page('5', null), page('6', null), page('7', 'folder-99')])
+  tree().onMove({ dragIds: ['page-5'], parentId: null, index: 2 })
+  await settle()
+  expect(JSON.parse(fetch.mock.calls[0][1]!.body as string)).not.toHaveProperty('before')
+})
+
+it('loads the tree again when someone else changed the folder', async () => {
+  const { move, shown } = pagesOf(['a', 'b'], async () => Response.json({ error: 'This folder has changed in the meantime. Please try again.' }, { status: 409 }))
+  move('a', 1)
+  await settle()
+  expect(shown()).toEqual(['a', 'b'])
+  expect(router.refresh).toHaveBeenCalledTimes(1)
+})
+
+/** A server that answers how many pages a folder has only when it is told to. */
+function slowCount() {
+  const counts: ((count: number) => void)[] = []
+  const site = nestedTree(vi.fn((path: string) => path.includes('folder-impact')
+    ? new Promise<Response>((resolve) => counts.push((childPageCount) => resolve(Response.json({ childPageCount }))))
+    : Promise.resolve(accepted())))
+  return { ...site, count: async (pages: number) => { await vi.waitFor(() => expect(counts.length).toBeGreaterThan(0)); counts.shift()!(pages); await settle() } }
+}
+
+it('asks about a folder at once, and only takes an answer when it has counted the pages', async () => {
+  const { tree, dialog, count, fetch } = slowCount()
+  tree().onMove({ dragIds: ['folder-2'], parentId: null, index: 0 })
+  expect(dialog()).toMatchObject({ title: 'Move "legal"', message: 'Counting…', waiting: true })
+  expect(dialog().actions.map(({ label }: { label: string }) => label)).toEqual(['Keep existing URL', 'Update URL'])
+  await count(3)
+  expect(dialog().waiting).toBeFalsy()
+  expect(dialog().title).toBe('Move "legal"')
+  dialog().actions[0].onClick()
+  await settle()
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
+
+it('moves an empty folder once it is known to be empty', async () => {
+  const { tree, dialog, count, fetch } = slowCount()
+  tree().onMove({ dragIds: ['folder-2'], parentId: null, index: 0 })
+  await count(0)
+  expect(dialog()).toBeUndefined()
+  expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/page-tree/folder-impact?folderId=2', '/api/page-tree/move'])
+})
+
+it.each(['delete', 'regenerateSlugs', 'move'])('forgets a question that was canceled while it counted (%s)', async (action) => {
+  const { tree, act, legal, dialog, count, fetch } = slowCount()
+  if (action === 'move') tree().onMove({ dragIds: ['folder-2'], parentId: null, index: 0 })
+  else void act(legal(), action)
+  dialog().onCancel()
+  expect(dialog()).toBeUndefined()
+  // Another question is open by the time the answer comes
+  tree().onMove({ dragIds: ['page-2'], parentId: 'folder-1', index: 0 })
+  await count(0)
+  expect(dialog()).toMatchObject({ title: 'Move "2"' })
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+it('shows a page in its dialogs as it is now, not as it was when they opened', async () => {
+  const { act, tree, legal, render, dialog, serverSends } = nestedTree()
+  const [page] = legal().children
+  await act(page, 'editUrl')
+  const editUrl = () => findElement(render(), EditUrlModal).props
+  expect(editUrl().change('a', 0).from).toBe('/services/legal/a')
+  // An earlier move arrives, which gave it another folder and URL
+  serverSends([{ ...page, slug: 'a', folderId: null }])
+  expect(editUrl().node).toMatchObject({ slug: 'a', folderId: null })
+  expect(editUrl().change('a', 0)).toEqual({ from: '/a', to: '/a', changes: false })
+  editUrl().onCancel()
+
+  serverSends([{ id: 'folder-1', rawId: '1', type: 'folder', name: 'services', pathSegment: 'services', pageCount: 0, sortOrder: 0, folderId: null, children: [] }, { ...page, slug: 'a', folderId: null }])
+  tree().onMove({ dragIds: [page.id], parentId: 'folder-1', index: 0 })
+  serverSends([{ id: 'folder-1', rawId: '1', type: 'folder', name: 'services', pathSegment: 'services', pageCount: 0, sortOrder: 0, folderId: null, children: [] }, { ...page, slug: 'renamed', folderId: null }])
+  expect(findElement(dialog().message, UrlChange).props.from).toBe('/renamed')
 })

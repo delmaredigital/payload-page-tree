@@ -72,7 +72,8 @@ export function EditUrlModal({
       setAvailability('idle')
       setConfirmInput('')
     }
-  }, [isOpen, node])
+    // Only when it opens: the row can be a new object at any time, and that must not undo what was typed
+  }, [isOpen, node?.id])
 
   // Clear type-to-confirm input whenever the segment changes
   // (forces re-confirmation if the user edits the URL after typing the confirmation)
@@ -116,7 +117,7 @@ export function EditUrlModal({
     return () => {
       cancelled = true
     }
-  }, [isOpen, node, apiCall])
+  }, [isOpen, node?.id, apiCall])
 
   // Debounced live availability check (300ms)
   //
@@ -169,7 +170,7 @@ export function EditUrlModal({
       cancelled = true
       clearTimeout(timeoutId)
     }
-  }, [isOpen, node, segment, originalSegment, parentId, apiCall])
+  }, [isOpen, node?.id, segment, originalSegment, parentId, apiCall])
 
   // Focus input when modal opens. The value is only there after the effect above.
   useEffect(() => {
@@ -186,7 +187,8 @@ export function EditUrlModal({
   // The tree already knows most of the count. The server also counts the pages of other collections.
   const pageCount = cascadeImpact.state === 'loaded' ? cascadeImpact.count : node.pageCount
   const requiresTypeToConfirm = isFolder && pageCount > 0
-  const isTouched = slugifiedSegment !== originalSegment
+  // An old segment can be one that is written differently now, such as About.html. That alone is no change.
+  const isTouched = segment !== originalSegment && slugifiedSegment !== originalSegment
   const url = change?.(slugifiedSegment, pageCount)
   // Only a new segment changes the pages of a folder. A page gets the URL of its folder and segment on
   // every save, which is another one if it was moved and kept its own.
@@ -240,7 +242,7 @@ export function EditUrlModal({
         type="text"
         value={segment}
         onChange={(e) => setSegment(e.target.value)}
-        onBlur={() => setSegment(slugifiedSegment)}
+        onBlur={() => isTouched && setSegment(slugifiedSegment)}
         onKeyDown={handleKeyDown}
         disabled={saving}
         aria-describedby={`${id}note`}
