@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.6.0] - 2026-12-24
 
 **This version needs Payload 3.54.0 or later** (it was 3.40.0), or Payload 4 from 4.0.0-beta.15 as before. The order of pages and folders can only be kept from there on: before 3.50, restoring a version brought its old order back past every plugin, and before 3.54, SQL databases gave a page a new “last modified” date when only its place changed. If your site is on an older Payload, update Payload first, and then this plugin.
 
