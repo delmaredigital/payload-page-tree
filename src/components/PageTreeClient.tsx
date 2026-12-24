@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
+import { useRouter } from 'next/navigation.js'
 import { Tree, type TreeApi } from 'react-arborist'
 import { Toaster, toast } from 'sonner'
 import type { TreeNode as TreeNodeType, ContextMenuAction } from '../types.js'
@@ -107,6 +108,12 @@ interface PendingDelete {
   folderCount: number
 }
 
+interface PendingRegenerate {
+  node: TreeNodeType
+  /** Pages in the folder and its subfolders, in every collection */
+  pageCount: number
+}
+
 interface UrlHistoryState {
   node: TreeNodeType
 }
@@ -130,6 +137,9 @@ function stripIdPrefix(treeId: string | null): string | null {
   return treeId.replace(/^(folder|page)-/, '')
 }
 
+// react-arborist takes everything with a list of children for a folder, and would let people drop into a page
+const getChildren = (node: TreeNodeType) => (node.type === 'folder' ? node.children : null)
+
 // Helper to count nested pages and folders
 function countNestedItems(node: TreeNodeType): { pages: number; folders: number } {
   let pages = 0
@@ -137,9 +147,6 @@ function countNestedItems(node: TreeNodeType): { pages: number; folders: number 
 
   for (const child of node.children) {
     if (child.type === 'page') {
-// react-arborist takes everything with a list of children for a folder, and would let people drop into a page
-const getChildren = (node: TreeNodeType) => (node.type === 'folder' ? node.children : null)
-
       pages++
     } else {
       folders++
@@ -226,6 +233,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
     useState<PendingBulkMoveTypeGate | null>(null)
   const [moveToModal, setMoveToModal] = useState<MoveToState | null>(null)
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null)
+  const [pendingRegenerate, setPendingRegenerate] = useState<PendingRegenerate | null>(null)
   const [urlHistory, setUrlHistory] = useState<UrlHistoryState | null>(null)
   const [editUrlState, setEditUrlState] = useState<EditUrlState | null>(null)
 
@@ -236,6 +244,11 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
   const lastChange = useRef<Promise<unknown>>(Promise.resolve())
   // How many changes still wait for their turn. They are lost when the page closes.
   const waiting = useRef(0)
+  // How many changes the server has not answered yet
+  const unanswered = useRef(0)
+  // Whether the server has something the tree does not show, such as new addresses
+  const outdated = useRef(false)
+  const router = useRouter()
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
       if (waiting.current > 0) event.preventDefault()
@@ -243,6 +256,12 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
   }, [])
+
+  // Take the tree the server sends after a refresh. While changes are on their way it can be from before them.
+  useEffect(() => {
+    if (unanswered.current === 0) setSaved(treeData)
+    else outdated.current = true
+  }, [treeData])
 
   // Names are written in the language the admin panel shows
   const inLanguage = locale ? `?locale=${encodeURIComponent(locale)}` : ''
@@ -256,27 +275,35 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
         ...options.headers,
       },
     })
-    let request: Promise<Response>
-    if (options.method) {
-      // Changes go out one at a time, in the order they were made. The tree already shows them.
-      waiting.current++
-      request = lastChange.current.then(() => {
-        waiting.current--
-        return send()
-      })
-      lastChange.current = request.catch(() => {})
-    } else {
-      request = send()
-    }
-    const response = await request
-    const result = await response.json()
+    const answer = async (request: Promise<Response>) => {
+      const response = await request
+      const result = await response.json()
 
-    if (!response.ok || result.error) {
-      throw new Error(result.error || 'Operation failed')
-    }
+      if (!response.ok || result.error) {
+        throw new Error(result.error || 'Operation failed')
+      }
 
-    return result
-  }, [])
+      return result
+    }
+    if (!options.method) return answer(send())
+
+    // Changes go out one at a time, in the order they were made. The tree already shows them.
+    waiting.current++
+    unanswered.current++
+    const request = lastChange.current.then(() => {
+      waiting.current--
+      return send()
+    })
+    lastChange.current = request.catch(() => {})
+    try {
+      return await answer(request)
+    } finally {
+      if (--unanswered.current === 0 && outdated.current) {
+        outdated.current = false
+        router.refresh()
+      }
+    }
+  }, [router])
 
   // Execute the actual move operation
   const executeMove = useCallback(
@@ -289,6 +316,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
     ) => {
       const move: Move = { id: dragIds[0], parentId, index }
       setMoves((current) => [...current, move])
+      if (updateSlugs) outdated.current = true
 
       // API call - use raw IDs without prefixes
       try {
@@ -299,6 +327,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
             id: getRawId(node),
             ...(node.type === 'page' ? { collection: node.collection } : {}),
             newParentId: stripIdPrefix(parentId),
+            ...(parentId ? { newParentType: parentId.startsWith('page-') ? 'page' : 'folder' } : {}),
             newIndex: index,
             updateSlugs,
           }),
@@ -327,12 +356,13 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
       dragIds,
       parentId,
       index,
-            ...(parentId ? { newParentType: parentId.startsWith('page-') ? 'page' : 'folder' } : {}),
     }: {
       dragIds: string[]
       parentId: string | null
       index: number
     }) => {
+      if (parentId && findNode(data, parentId)?.type === 'page') return
+
       // Single item move - use original flow for backward compatibility
       if (dragIds.length === 1) {
         const id = dragIds[0]
@@ -361,8 +391,6 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
         }
 
         // For reordering within the same location, execute immediately
-      if (parentId && findNode(data, parentId)?.type === 'page') return
-
         executeMove(dragIds, parentId, index, node)
         return
       }
@@ -897,19 +925,12 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
         case 'regenerateSlugs':
           if (node.type === 'folder') {
             try {
-              const result = await apiCall(
-                `/page-tree/regenerate-slugs?folderId=${rawId}`,
-                { method: 'POST' },
-              )
-              if (result.success) {
-                toast.success(`Updated ${result.count} page URLs`)
-                // Refresh to show updated slugs
-                window.location.reload()
-              }
+              const { childPageCount } = await apiCall(`/page-tree/folder-impact?folderId=${rawId}`)
+              if (childPageCount === 0) toast.info(`There are no pages in "${node.name}"`)
+              else setPendingRegenerate({ node, pageCount: childPageCount })
             } catch (error) {
-              console.error('Regenerate slugs failed:', error)
-              const message = error instanceof Error ? error.message : 'Regenerate slugs failed'
-              toast.error(message)
+              console.error('Folder impact failed:', error)
+              toast.error(error instanceof Error ? error.message : 'Regenerate URLs failed')
             }
           }
           break
@@ -944,9 +965,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
         }
 
         case 'editUrl': {
-          // Get folder path for preview
-          // For pages, extract the folder path from the slug (everything except the last segment)
-          // For folders, we need to find the parent folder path
+          // The path above it, for the preview. A page has it in its slug.
           let folderPath = ''
           if (node.type === 'page' && node.slug) {
             const slugParts = node.slug.split('/')
@@ -954,26 +973,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
               folderPath = slugParts.slice(0, -1).join('/')
             }
           } else if (node.type === 'folder' && node.folderId) {
-            // Find parent folder and get its path
-            const parentFolder = findNode(data, `folder-${node.folderId}`)
-            if (parentFolder && parentFolder.slug) {
-              folderPath = parentFolder.slug
-            } else if (parentFolder && parentFolder.pathSegment) {
-              // Recursively build path from parent folders
-              let currentFolder = parentFolder
-              const segments: string[] = []
-              while (currentFolder) {
-                if (currentFolder.pathSegment) {
-                  segments.unshift(currentFolder.pathSegment)
-                }
-                if (currentFolder.folderId) {
-                  currentFolder = findNode(data, `folder-${currentFolder.folderId}`) as TreeNodeType
-                } else {
-                  break
-                }
-              }
-              folderPath = segments.join('/')
-            }
+            folderPath = getFolderPath(data, node.folderId)
           }
           setEditUrlState({ node, folderPath })
           break
@@ -1020,6 +1020,28 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
   // Cancel delete operation
   const cancelDelete = useCallback(() => {
     setPendingDelete(null)
+  }, [])
+
+  // Rebuild the addresses in a folder, once it is confirmed
+  const confirmRegenerate = useCallback(async () => {
+    if (!pendingRegenerate) return
+    setPendingRegenerate(null)
+    try {
+      const result = await apiCall(
+        `/page-tree/regenerate-slugs?folderId=${getRawId(pendingRegenerate.node)}`,
+        { method: 'POST' },
+      )
+      toast.success(`Updated ${result.count} page URLs`)
+      // Refresh to show updated slugs
+      window.location.reload()
+    } catch (error) {
+      console.error('Regenerate slugs failed:', error)
+      toast.error(error instanceof Error ? error.message : 'Regenerate slugs failed')
+    }
+  }, [pendingRegenerate, apiCall])
+
+  const cancelRegenerate = useCallback(() => {
+    setPendingRegenerate(null)
   }, [])
 
   // Handle URL history restore
@@ -1366,6 +1388,17 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
           onCancel={cancelDelete}
         />
 
+        {/* Regenerate Confirmation Modal */}
+        <ConfirmationModal
+          isOpen={pendingRegenerate !== null}
+          title="Regenerate URLs"
+          message={`Build the URLs of everything in "${pendingRegenerate?.node.name}" again from its folders?`}
+          details={`This can change the URL of ${pendingRegenerate?.pageCount} page${pendingRegenerate?.pageCount === 1 ? '' : 's'}, including those you kept when you moved them.`}
+          confirmLabel="Regenerate"
+          onConfirm={confirmRegenerate}
+          onCancel={cancelRegenerate}
+        />
+
         {/* URL History Modal */}
         <SlugHistoryModal
           isOpen={urlHistory !== null}
@@ -1627,6 +1660,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
             <Tree
               ref={treeRef}
               data={sortedData}
+              childrenAccessor={getChildren}
               onMove={handleMove}
               onRename={handleRename}
               searchTerm={search}
@@ -1660,7 +1694,6 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
             gap: '16px',
             flexWrap: 'wrap',
           }}
-              childrenAccessor={getChildren}
         >
           <span>
             <kbd style={kbdStyle}>Enter</kbd> Edit
@@ -1702,6 +1735,15 @@ function findNode(nodes: TreeNodeType[], id: string): TreeNodeType | null {
     if (found) return found
   }
   return null
+}
+
+/** The path of a folder: its own segment and those of the folders above it. */
+function getFolderPath(nodes: TreeNodeType[], id: string | null | undefined): string {
+  const segments: string[] = []
+  for (let folder = id ? findNode(nodes, id) : null; folder; folder = folder.folderId ? findNode(nodes, folder.folderId) : null) {
+    if (folder.pathSegment) segments.unshift(folder.pathSegment)
+  }
+  return segments.join('/')
 }
 
 /**
