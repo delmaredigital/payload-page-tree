@@ -170,6 +170,23 @@ describe('drafts and copies', () => {
   })
 })
 
+it('reads the numbers from the primary database, because a read replica can lag behind', async () => {
+  const { parent, ids } = await level(['a', 'b', 'c'])
+  const db = payload.db as unknown as { find: Payload['db']['find']; lastWriteTimestamp?: number }
+  const { find } = db
+  const ages: number[] = []
+  db.lastWriteTimestamp = undefined
+  // Payload reads from the primary for two seconds after `lastWriteTimestamp`
+  db.find = function (this: unknown, args) { ages.push(Date.now() - (db.lastWriteTimestamp ?? 0)); return find.call(this, args) } as typeof find
+  try {
+    expect((await move(ids.c, parent, ids.a)).status).toBe(200)
+  } finally {
+    db.find = find
+  }
+  expect(ages.length).toBeGreaterThan(0)
+  expect(Math.max(...ages)).toBeLessThan(2000)
+})
+
 describe('a large folder', () => {
   /** How often the database is asked for something. */
   async function calls(work: () => Promise<unknown>) {

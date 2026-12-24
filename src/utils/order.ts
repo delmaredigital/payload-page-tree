@@ -250,6 +250,8 @@ export async function saveInPlace(
 ): Promise<void> {
   await inTurn(req.payload, String(parentId ?? 'top level'), async () => {
     for (let round = 0; round < ROUNDS; round++) {
+      // A read replica can lag behind the numbers of the last round. Payload reads from the primary for a moment after a write.
+      Object.assign(req.payload.db, { lastWriteTimestamp: Date.now() })
       const plan = await planMove(req, options, moved, parentId, place, locale)
       const { sortOrder } = plan
       if (sortOrder === undefined) {
