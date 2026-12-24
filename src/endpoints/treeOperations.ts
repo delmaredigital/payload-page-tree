@@ -845,7 +845,7 @@ export function createRegenerateSlugsHandler(options: TreeEndpointOptions): Payl
       })
     } catch (error) {
       console.error('[payload-page-tree] Regenerate slugs error:', error)
-      return failure(error, 'Regenerate slugs failed')
+      return failure(error, 'Regenerate URLs failed')
     }
   }
 }
@@ -1026,7 +1026,7 @@ export function createRestoreSlugHandler(options: TreeEndpointOptions): PayloadH
       })
     } catch (error) {
       console.error('[payload-page-tree] Restore slug error:', error)
-      return failure(error, 'Failed to restore slug')
+      return failure(error, 'Failed to restore URL')
     }
   }
 }
@@ -1106,7 +1106,7 @@ export function createEditUrlHandler(options: TreeEndpointOptions): PayloadHandl
 
       if (!available) {
         return Response.json(
-          { error: `URL segment "${slugifiedSegment}" is already in use in this location` },
+          { error: `"${slugifiedSegment}" is already used in this folder` },
           { status: 409 },
         )
       }
@@ -1133,7 +1133,7 @@ export function createEditUrlHandler(options: TreeEndpointOptions): PayloadHandl
       return Response.json({ success: true })
     } catch (error) {
       console.error('[payload-page-tree] Edit URL error:', error)
-      return failure(error, 'Edit URL failed', { startedAt, advice: 'Change the segment on the folder\'s own edit screen, then choose “Regenerate URLs” in its menu here.' })
+      return failure(error, 'Edit URL failed', { startedAt, advice: 'Change “Part of the URL” on the folder\'s own edit screen, then choose “Regenerate URLs” in its menu here.' })
     }
   }
 }
@@ -1213,7 +1213,7 @@ export function createCheckSegmentHandler(options: TreeEndpointOptions): Payload
       return Response.json({ available, slugifiedSegment })
     } catch (error) {
       console.error('[payload-page-tree] Check segment error:', error)
-      return failure(error, 'Check segment failed')
+      return failure(error, 'The URL could not be checked')
     }
   }
 }
@@ -1256,7 +1256,7 @@ export function createFolderImpactHandler(options: TreeEndpointOptions): Payload
       return Response.json({ childPageCount })
     } catch (error) {
       console.error('[payload-page-tree] Folder impact error:', error)
-      return failure(error, 'Folder impact failed')
+      return failure(error, 'The pages could not be counted')
     }
   }
 }

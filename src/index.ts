@@ -310,6 +310,7 @@ export function pageTreePlugin(pluginOptions: PageTreePluginConfig = {}) {
         folderSlug,
         segmentFieldName,
         pageSegmentFieldName,
+        customUrls: Boolean(buildSlug),
       },
     }
 

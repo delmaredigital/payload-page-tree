@@ -169,6 +169,7 @@ export interface TreeNode {
   type: 'folder' | 'page'
   name: string
   slug?: string
+  /** Its own part of the URL, of a folder or a page */
   pathSegment?: string
   status?: 'draft' | 'published'
   children: TreeNode[]

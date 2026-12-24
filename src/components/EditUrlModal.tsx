@@ -1,7 +1,9 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useId, useRef } from 'react'
 import type { TreeNode } from '../types.js'
+import { Dialog } from './Dialog.js'
+import { buttonRowStyle, buttonStyle, fieldStyle, labelStyle } from './buttonStyle.js'
 
 type AvailabilityState = 'idle' | 'checking' | 'available' | 'taken'
 
@@ -14,7 +16,8 @@ type CascadeImpact =
 interface EditUrlModalProps {
   isOpen: boolean
   node: TreeNode | null
-  folderPath: string
+  /** The path of the folders above it. `null` when the site builds its URLs in its own way: then there is no preview. */
+  folderPath: string | null
   /** Folder ID of the parent for collision lookups. Null = root. Must be the raw (unprefixed) ID. */
   parentId: string | null
   /** API call helper from PageTreeClient. */
@@ -53,11 +56,12 @@ export function EditUrlModal({
   const [cascadeImpact, setCascadeImpact] = useState<CascadeImpact>({ state: 'idle' })
   const [confirmInput, setConfirmInput] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
+  const id = useId()
 
   // Initialize segment when modal opens
   useEffect(() => {
     if (isOpen && node) {
-      const currentSegment = node.type === 'folder' ? node.pathSegment : node.slug?.split('/').pop()
+      const currentSegment = node.pathSegment || node.slug?.split('/').pop()
       const initial = currentSegment || ''
       setSegment(initial)
       setOriginalSegment(initial)
@@ -101,7 +105,7 @@ export function EditUrlModal({
           console.error('Folder impact fetch failed:', err)
           setCascadeImpact({
             state: 'error',
-            message: err instanceof Error ? err.message : 'Failed to fetch cascade impact',
+            message: err instanceof Error ? err.message : 'Unknown error',
           })
         }
       }
@@ -165,40 +169,40 @@ export function EditUrlModal({
     }
   }, [isOpen, node, segment, originalSegment, parentId, apiCall])
 
-  // Focus input when modal opens
-  useEffect(() => {
-    if (isOpen) {
-      // Slight delay to ensure DOM is ready
-      setTimeout(() => {
-        inputRef.current?.focus()
-        inputRef.current?.select()
-      }, 50)
-    }
-  }, [isOpen])
-
-  // Handle escape key
+  // Focus input when modal opens. The value is only there after the effect above.
   useEffect(() => {
     if (!isOpen) return
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onCancel()
-      }
-    }
-
-    document.addEventListener('keydown', handleKeyDown)
-    return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [isOpen, onCancel])
+    inputRef.current?.focus()
+    const timeoutId = setTimeout(() => inputRef.current?.select())
+    return () => clearTimeout(timeoutId)
+  }, [isOpen])
 
   if (!isOpen || !node) return null
 
-  const handleSave = async () => {
-    const slugifiedSegment = slugify(segment)
-    if (!slugifiedSegment) {
-      setError('URL segment cannot be empty')
-      return
-    }
+  const isFolder = node.type === 'folder'
+  const slugifiedSegment = slugify(segment)
+  const urlWith = (last: string) => `/${[folderPath, last].filter(Boolean).join('/')}`
+  // What is saved now. A page can have another URL than its folder and segment give, if it was moved and kept it.
+  const currentUrl = isFolder || folderPath === null ? urlWith(originalSegment) : `/${node.slug ?? ''}`
+  const unchanged = urlWith(slugifiedSegment) === currentUrl
 
+  // The tree already knows most of the count. The server also counts the pages of other collections.
+  const pageCount = cascadeImpact.state === 'loaded' ? cascadeImpact.count : node.pageCount
+  const requiresTypeToConfirm = isFolder && pageCount > 0
+  // If we're editing a folder but the cascade fetch is in flight or failed,
+  // we MUST NOT allow saving — proceeding would let the user approve a
+  // cascade of unknown size.
+  const isDisabled =
+    saving ||
+    unchanged ||
+    !slugifiedSegment ||
+    availability === 'taken' ||
+    availability === 'checking' ||
+    (isFolder && cascadeImpact.state !== 'loaded') ||
+    (requiresTypeToConfirm && confirmInput !== slugifiedSegment)
+
+  const handleSave = async () => {
+    if (isDisabled) return
     setSaving(true)
     setError(null)
 
@@ -211,336 +215,75 @@ export function EditUrlModal({
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !saving) {
-      handleSave()
-    }
+    if (e.key === 'Enter') handleSave()
   }
 
-  const handleBlur = () => {
-    // Slugify on blur for consistency
-    setSegment(slugify(segment))
-  }
-
-  // Build the preview URL
-  const slugifiedSegment = slugify(segment)
-  const previewUrl = folderPath
-    ? `/${folderPath}/${slugifiedSegment}`
-    : `/${slugifiedSegment}`
-
-  const isFolder = node.type === 'folder'
-  const requiresTypeToConfirm =
-    isFolder && cascadeImpact.state === 'loaded' && cascadeImpact.count > 0
-  const typeToConfirmSatisfied =
-    !requiresTypeToConfirm || confirmInput === slugifiedSegment
-  // If we're editing a folder but the cascade fetch is in flight or failed,
-  // we MUST NOT allow saving — proceeding would let the user approve a
-  // cascade of unknown size.
-  const cascadeFetchBlocking =
-    isFolder && (cascadeImpact.state === 'loading' || cascadeImpact.state === 'error')
+  const [note, noteColor] =
+    error ? [error, 'var(--theme-error-500, #ef4444)']
+    : cascadeImpact.state === 'error' ? [`The pages in this folder could not be counted, so it can't be changed now: ${cascadeImpact.message}`, 'var(--theme-error-500, #ef4444)']
+    : availability === 'taken' ? ['Already used in this folder', 'var(--theme-error-500, #ef4444)']
+    : availability === 'checking' ? ['Checking...', 'var(--theme-elevation-600)']
+    : availability === 'available' ? ['Available', 'var(--theme-elevation-600)']
+    : ['', undefined]
 
   return (
-    <>
-      {/* Backdrop */}
-      <div
-        style={{
-          position: 'fixed',
-          inset: 0,
-          backgroundColor: 'rgba(0, 0, 0, 0.5)',
-          backdropFilter: 'blur(2px)',
-          zIndex: 10000,
-        }}
-        onClick={onCancel}
+    <Dialog title={`Edit URL of "${node.name}"`} onClose={onCancel}>
+      <label htmlFor={`${id}segment`} style={labelStyle}>
+        {isFolder ? 'Part of the URL for this folder' : 'Last part of the URL'}
+      </label>
+      <input
+        ref={inputRef}
+        id={`${id}segment`}
+        type="text"
+        value={segment}
+        onChange={(e) => setSegment(e.target.value)}
+        onBlur={() => setSegment(slugifiedSegment)}
+        onKeyDown={handleKeyDown}
+        disabled={saving}
+        aria-describedby={`${id}note`}
+        style={{ ...fieldStyle, ...(error || availability === 'taken' ? { borderColor: 'var(--theme-error-500, #ef4444)' } : {}) }}
       />
+      {/* Always takes its line, so that nothing moves while you type */}
+      <div id={`${id}note`} role="status" style={{ minHeight: '20px', marginTop: '4px', fontSize: '13px', lineHeight: '20px', color: noteColor }}>
+        {note}
+      </div>
 
-      {/* Modal */}
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="edit-url-title"
-        style={{
-          position: 'fixed',
-          top: '50%',
-          left: '50%',
-          transform: 'translate(-50%, -50%)',
-          backgroundColor: 'var(--theme-bg)',
-          borderRadius: '8px',
-          boxShadow: '0 8px 32px rgba(0, 0, 0, 0.24)',
-          padding: '24px',
-          minWidth: '400px',
-          maxWidth: '500px',
-          zIndex: 10001,
-        }}
-      >
-        {/* Title */}
-        <h2
-          id="edit-url-title"
-          style={{
-            margin: '0 0 16px 0',
-            fontSize: '18px',
-            fontWeight: 600,
-            color: 'var(--theme-elevation-800)',
-          }}
-        >
-          Edit URL {isFolder ? 'Segment' : ''}
-        </h2>
+      {folderPath !== null && (
+        <div style={{ marginTop: '4px', fontFamily: 'monospace', fontSize: '13px', overflowWrap: 'anywhere', color: 'var(--theme-elevation-800)' }}>
+          {urlWith(slugifiedSegment)}{isFolder && '/...'}
+        </div>
+      )}
 
-        {/* Description */}
-        <p
-          style={{
-            margin: '0 0 16px 0',
-            fontSize: '14px',
-            color: 'var(--theme-elevation-500)',
-          }}
-        >
-          {isFolder
-            ? 'Change the URL segment for this folder. This will update URLs for all pages inside.'
-            : 'Change the URL segment for this page.'}
-        </p>
-
-        {/* Cascade impact warning (folders only, when there are children) */}
-        {isFolder && cascadeImpact.state === 'loaded' && cascadeImpact.count > 0 && (
-          <div
-            style={{
-              padding: '10px 12px',
-              backgroundColor: 'var(--theme-warning-50, #fffbeb)',
-              border: '1px solid var(--theme-warning-200, #fde68a)',
-              borderRadius: '4px',
-              marginBottom: '16px',
-              fontSize: '13px',
-              color: 'var(--theme-warning-800, #92400e)',
-            }}
-          >
-            Warning: this will update URLs for {cascadeImpact.count} child page
-            {cascadeImpact.count === 1 ? '' : 's'}.
-          </div>
-        )}
-        {isFolder && cascadeImpact.state === 'error' && (
-          <div
-            style={{
-              padding: '10px 12px',
-              backgroundColor: 'var(--theme-error-50, #fef2f2)',
-              border: '1px solid var(--theme-error-200, #fecaca)',
-              borderRadius: '4px',
-              marginBottom: '16px',
-              fontSize: '13px',
-              color: 'var(--theme-error-700, #b91c1c)',
-            }}
-          >
-            Failed to fetch cascade impact: {cascadeImpact.message}. Save is
-            disabled until this can be retrieved.
-          </div>
-        )}
-
-        {/* Input */}
-        <div style={{ marginBottom: '16px' }}>
-          <label
-            htmlFor="url-segment"
-            style={{
-              display: 'block',
-              marginBottom: '8px',
-              fontSize: '14px',
-              fontWeight: 500,
-              color: 'var(--theme-elevation-700)',
-            }}
-          >
-            URL Segment
+      {requiresTypeToConfirm && (
+        <div style={{ marginTop: '16px' }}>
+          <p style={{ margin: '0 0 12px', fontSize: '14px', color: 'var(--theme-elevation-800)' }}>
+            This changes the URL of {pageCount} page{pageCount === 1 ? '' : 's'}.
+          </p>
+          <label htmlFor={`${id}confirm`} style={labelStyle}>
+            Type &quot;{slugifiedSegment}&quot; to confirm
           </label>
           <input
-            ref={inputRef}
-            id="url-segment"
+            id={`${id}confirm`}
             type="text"
-            value={segment}
-            onChange={(e) => setSegment(e.target.value)}
-            onBlur={handleBlur}
+            autoComplete="off"
+            value={confirmInput}
+            onChange={(e) => setConfirmInput(e.target.value)}
             onKeyDown={handleKeyDown}
-            disabled={saving}
-            placeholder="my-page-url"
-            style={{
-              width: '100%',
-              padding: '10px 12px',
-              border: error
-                ? '1px solid var(--theme-error-500, #ef4444)'
-                : '1px solid var(--theme-elevation-150)',
-              borderRadius: '4px',
-              fontSize: '14px',
-              backgroundColor: 'var(--theme-input-bg)',
-              color: 'var(--theme-elevation-800)',
-              outline: 'none',
-              boxSizing: 'border-box',
-            }}
+            disabled={saving || unchanged || !slugifiedSegment}
+            style={{ ...fieldStyle, fontFamily: 'monospace', opacity: unchanged ? 0.5 : 1 }}
           />
-          {error && (
-            <p
-              style={{
-                margin: '8px 0 0 0',
-                fontSize: '13px',
-                color: 'var(--theme-error-500, #ef4444)',
-              }}
-            >
-              {error}
-            </p>
-          )}
-          {availability === 'checking' && (
-            <p
-              style={{
-                margin: '6px 0 0 0',
-                fontSize: '12px',
-                color: 'var(--theme-elevation-500)',
-              }}
-            >
-              Checking availability...
-            </p>
-          )}
-          {availability === 'available' && (
-            <p
-              style={{
-                margin: '6px 0 0 0',
-                fontSize: '12px',
-                color: 'var(--theme-success-500, #22c55e)',
-              }}
-            >
-              ✓ Available
-            </p>
-          )}
-          {availability === 'taken' && (
-            <p
-              style={{
-                margin: '6px 0 0 0',
-                fontSize: '12px',
-                color: 'var(--theme-error-500, #ef4444)',
-              }}
-            >
-              ✗ URL is already in use
-            </p>
-          )}
         </div>
+      )}
 
-        {/* Preview */}
-        <div
-          style={{
-            padding: '12px',
-            backgroundColor: 'var(--theme-elevation-50)',
-            borderRadius: '4px',
-            marginBottom: '24px',
-          }}
-        >
-          <p
-            style={{
-              margin: '0 0 4px 0',
-              fontSize: '12px',
-              fontWeight: 500,
-              color: 'var(--theme-elevation-500)',
-              textTransform: 'uppercase',
-              letterSpacing: '0.5px',
-            }}
-          >
-            {isFolder ? 'Folder Path Preview' : 'URL Preview'}
-          </p>
-          <code
-            style={{
-              fontSize: '14px',
-              color: 'var(--theme-elevation-700)',
-              fontFamily: 'monospace',
-              wordBreak: 'break-all',
-            }}
-          >
-            {slugifiedSegment ? previewUrl : '(empty)'}
-          </code>
-        </div>
-
-        {/* Type-to-confirm gate (folders with children only) */}
-        {requiresTypeToConfirm && (
-          <div style={{ marginBottom: '20px' }}>
-            <label
-              htmlFor="type-to-confirm-segment"
-              style={{
-                display: 'block',
-                marginBottom: '6px',
-                fontSize: '13px',
-                fontWeight: 500,
-                color: 'var(--theme-elevation-700)',
-              }}
-            >
-              Type "{slugifiedSegment}" to confirm:
-            </label>
-            <input
-              id="type-to-confirm-segment"
-              type="text"
-              value={confirmInput}
-              onChange={(e) => setConfirmInput(e.target.value)}
-              placeholder={slugifiedSegment}
-              disabled={!slugifiedSegment}
-              style={{
-                width: '100%',
-                padding: '8px 12px',
-                border: '1px solid var(--theme-elevation-150)',
-                borderRadius: '4px',
-                fontSize: '14px',
-                backgroundColor: 'var(--theme-input-bg)',
-                color: 'var(--theme-elevation-800)',
-                outline: 'none',
-                boxSizing: 'border-box',
-                fontFamily: 'monospace',
-              }}
-            />
-          </div>
-        )}
-
-        {/* Buttons */}
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'flex-end',
-            gap: '12px',
-          }}
-        >
-          <button
-            onClick={onCancel}
-            disabled={saving}
-            style={{
-              padding: '8px 16px',
-              border: '1px solid var(--theme-elevation-150)',
-              borderRadius: '4px',
-              backgroundColor: 'transparent',
-              color: 'var(--theme-elevation-600)',
-              fontSize: '14px',
-              cursor: saving ? 'not-allowed' : 'pointer',
-              opacity: saving ? 0.6 : 1,
-            }}
-          >
-            Cancel
-          </button>
-          {(() => {
-            const isDisabled =
-              saving ||
-              !slugify(segment) ||
-              availability === 'taken' ||
-              availability === 'checking' ||
-              !typeToConfirmSatisfied ||
-              cascadeFetchBlocking
-            return (
-              <button
-                onClick={handleSave}
-                disabled={isDisabled}
-                style={{
-                  padding: '8px 16px',
-                  border: 'none',
-                  borderRadius: '4px',
-                  backgroundColor: 'var(--theme-success-500, #22c55e)',
-                  color: 'white',
-                  fontSize: '14px',
-                  fontWeight: 500,
-                  cursor: isDisabled ? 'not-allowed' : 'pointer',
-                  opacity: isDisabled ? 0.6 : 1,
-                }}
-              >
-                {saving ? 'Saving...' : 'Save'}
-              </button>
-            )
-          })()}
-        </div>
+      <div style={buttonRowStyle}>
+        <button type="button" onClick={onCancel} disabled={saving} style={buttonStyle('quiet', saving)}>
+          Cancel
+        </button>
+        <button type="button" onClick={handleSave} disabled={isDisabled} style={buttonStyle('primary', isDisabled)}>
+          {saving ? 'Saving...' : 'Save'}
+        </button>
       </div>
-    </>
+    </Dialog>
   )
 }
 

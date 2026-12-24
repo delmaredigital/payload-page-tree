@@ -1,6 +1,6 @@
 'use client'
 
-import { createContext, useContext, useState, useCallback, useRef, useLayoutEffect, type ReactNode } from 'react'
+import { createContext, useContext, useState, useCallback, useEffect, useRef, useLayoutEffect, type ReactNode } from 'react'
 import type { TreeNode, ContextMenuAction } from '../types.js'
 
 interface ContextMenuState {
@@ -12,7 +12,8 @@ interface ContextMenuState {
 
 interface ContextMenuContextValue {
   state: ContextMenuState
-  openMenu: (e: React.MouseEvent, node: TreeNode) => void
+  /** Opens at the pointer, or below the element for a button or the keyboard. */
+  openMenu: (e: React.SyntheticEvent<Element>, node: TreeNode) => void
   closeMenu: () => void
   onAction: (action: ContextMenuAction) => void
 }
@@ -32,36 +33,40 @@ interface ContextMenuProviderProps {
   adminRoute: string
   onAction: (node: TreeNode, action: ContextMenuAction) => void
   puckEnabled?: boolean
+  /** What people call one document of this collection. */
+  singular?: string
 }
 
-export function ContextMenuProvider({ children, adminRoute, onAction, puckEnabled = false }: ContextMenuProviderProps) {
+export function ContextMenuProvider({ children, onAction, puckEnabled = false, singular = 'Page' }: ContextMenuProviderProps) {
   const [state, setState] = useState<ContextMenuState>({
     isOpen: false,
     x: 0,
     y: 0,
     node: null,
   })
+  // What had the focus before the menu
+  const before = useRef<HTMLElement | null>(null)
 
-  const openMenu = useCallback((e: React.MouseEvent, node: TreeNode) => {
+  const openMenu = useCallback((e: React.SyntheticEvent<Element>, node: TreeNode) => {
     e.preventDefault()
-    setState({
-      isOpen: true,
-      x: e.clientX,
-      y: e.clientY,
-      node,
-    })
+    before.current = document.activeElement as HTMLElement | null
+    const { clientX = 0, clientY = 0 } = e.type === 'contextmenu' ? (e as React.MouseEvent) : {}
+    const row = e.type !== 'click' && (e.target as Element).closest('[role="treeitem"]')
+    const box = (row || e.currentTarget).getBoundingClientRect()
+    const [x, y] = clientX || clientY ? [clientX, clientY] : [row ? box.left + 40 : box.left, box.bottom]
+    setState({ isOpen: true, x, y, node })
   }, [])
 
   const closeMenu = useCallback(() => {
+    before.current?.focus()
     setState((prev) => ({ ...prev, isOpen: false, node: null }))
   }, [])
 
   const handleAction = useCallback(
     (action: ContextMenuAction) => {
-      if (state.node) {
-        onAction(state.node, action)
-      }
+      const { node } = state
       closeMenu()
+      if (node) onAction(node, action)
     },
     [state.node, onAction, closeMenu],
   )
@@ -74,36 +79,84 @@ export function ContextMenuProvider({ children, adminRoute, onAction, puckEnable
           x={state.x}
           y={state.y}
           node={state.node}
-          adminRoute={adminRoute}
           onAction={handleAction}
           onClose={closeMenu}
           puckEnabled={puckEnabled}
+          singular={singular}
         />
       )}
     </ContextMenuContext.Provider>
   )
 }
 
+const newPage = <><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" /><polyline points="14 2 14 8 20 8" /><line x1="12" y1="18" x2="12" y2="12" /><line x1="9" y1="15" x2="15" y2="15" /></>
+const folder = <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+const newFolder = <>{folder}<line x1="12" y1="11" x2="12" y2="17" /><line x1="9" y1="14" x2="15" y2="14" /></>
+const pencil = <><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" /><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" /></>
+const copy = <><rect x="9" y="9" width="13" height="13" rx="2" ry="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></>
+
+const icons = {
+  newPage,
+  newFolder,
+  edit: pencil,
+  editInPayload: <><rect x="3" y="3" width="18" height="18" rx="2" ry="2" /><line x1="3" y1="9" x2="21" y2="9" /><line x1="9" y1="21" x2="9" y2="9" /></>,
+  editInNewTab: <><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /><polyline points="15 3 21 3 21 9" /><line x1="10" y1="14" x2="21" y2="3" /></>,
+  viewOnSite: <><circle cx="12" cy="12" r="10" /><line x1="2" y1="12" x2="22" y2="12" /><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" /></>,
+  copySlug: <><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></>,
+  duplicate: copy,
+  rename: <><path d="M4 7V4h16v3" /><path d="M9 20h6" /><path d="M12 4v16" /></>,
+  editUrl: pencil,
+  moveTo: <>{folder}<path d="M12 11v6" /><path d="M9 14l3-3 3 3" /></>,
+  urlHistory: <><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /></>,
+  publish: <><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" /><polyline points="22 4 12 14.01 9 11.01" /></>,
+  unpublish: <><circle cx="12" cy="12" r="10" /><line x1="4.93" y1="4.93" x2="19.07" y2="19.07" /></>,
+  regenerateSlugs: <path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2" />,
+  delete: <><polyline points="3 6 5 6 21 6" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /></>,
+} satisfies Partial<Record<ContextMenuAction, ReactNode>>
+
+type Item = [action: keyof typeof icons, label: string] | false | '' | undefined
+
+/** What the menu of a page or folder offers, in groups with a line between them. */
+export function menuGroups(node: TreeNode, puckEnabled: boolean, singular: string): Item[][] {
+  if (node.type === 'folder') {
+    return [
+      [['newPage', `New ${singular}`], ['newFolder', 'New Folder']],
+      [['rename', 'Rename'], ['editUrl', 'Edit URL'], ['moveTo', 'Move to...'], ['regenerateSlugs', 'Regenerate URLs']],
+      [['delete', 'Delete']],
+    ]
+  }
+  return [
+    [
+      ['edit', puckEnabled ? 'Edit with Visual Editor' : 'Edit'],
+      puckEnabled && ['editInPayload', 'Edit Details'],
+      ['editInNewTab', 'Open in New Tab'],
+      node.slug && ['viewOnSite', 'View on Site'],
+      node.slug && ['copySlug', 'Copy URL'],
+    ],
+    [
+      ['duplicate', 'Duplicate'],
+      ['rename', 'Rename'],
+      ['editUrl', 'Edit URL'],
+      ['moveTo', 'Move to...'],
+      Boolean(node.slugHistory?.length) && ['urlHistory', 'URL History'],
+    ],
+    // A collection without drafts has nothing to publish
+    [node.status === 'draft' ? ['publish', 'Publish'] : node.status === 'published' && ['unpublish', 'Unpublish']],
+    [['delete', 'Delete']],
+  ]
+}
+
 interface ContextMenuOverlayProps {
   x: number
   y: number
   node: TreeNode
-  adminRoute: string
   onAction: (action: ContextMenuAction) => void
   onClose: () => void
-  puckEnabled?: boolean
+  puckEnabled: boolean
+  singular: string
 }
 
-function ContextMenuOverlay({
-  x,
-  y,
-  node,
-  adminRoute,
-  onAction,
-  onClose,
-  puckEnabled = false,
-}: ContextMenuOverlayProps) {
-  const isFolder = node.type === 'folder'
+function ContextMenuOverlay({ x, y, node, onAction, onClose, puckEnabled, singular }: ContextMenuOverlayProps) {
   const menuRef = useRef<HTMLDivElement>(null)
   const [position, setPosition] = useState({ left: x, top: y })
 
@@ -112,36 +165,34 @@ function ContextMenuOverlay({
     if (!menu) return
 
     const rect = menu.getBoundingClientRect()
-    const viewportWidth = window.innerWidth
-    const viewportHeight = window.innerHeight
     const padding = 8
-
-    let left = x
-    let top = y
-
-    if (x + rect.width > viewportWidth - padding) {
-      left = x - rect.width
-    }
-    if (y + rect.height > viewportHeight - padding) {
-      top = y - rect.height
-    }
-
     // Clamp to keep fully visible
-    left = Math.max(padding, left)
-    top = Math.max(padding, top)
-
-    setPosition({ left, top })
+    const left = x + rect.width > window.innerWidth - padding ? x - rect.width : x
+    const top = Math.min(y, window.innerHeight - rect.height - padding)
+    setPosition({ left: Math.max(padding, left), top: Math.max(padding, top) })
   }, [x, y])
+
+  useEffect(() => {
+    menuRef.current?.querySelector('button')?.focus()
+  }, [])
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    const items = Array.from(menuRef.current?.querySelectorAll('button') ?? [])
+    const current = items.indexOf(document.activeElement as HTMLButtonElement)
+    const next = { ArrowDown: current + 1, ArrowUp: current - 1, Home: 0, End: items.length - 1 }[e.key]
+    if (next !== undefined) items[(next + items.length) % items.length].focus()
+    else if (e.key === 'Escape' || e.key === 'Tab') onClose()
+    else return
+    e.preventDefault()
+  }
+
+  const groups = menuGroups(node, puckEnabled, singular).map((group) => group.filter((item) => !!item)).filter((group) => group.length > 0)
 
   return (
     <>
       {/* Backdrop */}
       <div
-        style={{
-          position: 'fixed',
-          inset: 0,
-          zIndex: 9998,
-        }}
+        style={{ position: 'fixed', inset: 0, zIndex: 9998 }}
         onClick={onClose}
         onContextMenu={(e) => {
           e.preventDefault()
@@ -149,374 +200,61 @@ function ContextMenuOverlay({
         }}
       />
 
-      {/* Menu */}
       <div
         ref={menuRef}
+        role="menu"
+        aria-label={node.name}
+        className="page-tree__menu"
+        onKeyDown={handleKeyDown}
+        onContextMenu={(e) => e.preventDefault()}
         style={{
           position: 'fixed',
           left: position.left,
           top: position.top,
           zIndex: 9999,
           minWidth: '180px',
+          maxHeight: 'calc(100vh - 16px)',
+          overflow: 'auto',
+          boxSizing: 'border-box',
           backgroundColor: 'var(--theme-bg)',
           border: '1px solid var(--theme-elevation-150)',
           borderRadius: '6px',
           boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
           padding: '4px 0',
-          fontSize: '14px',
         }}
       >
-        {isFolder ? (
-          <>
-            <MenuItem
-              icon={
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
-                  <polyline points="14 2 14 8 20 8" />
-                  <line x1="12" y1="18" x2="12" y2="12" />
-                  <line x1="9" y1="15" x2="15" y2="15" />
-                </svg>
-              }
-              onClick={() => onAction('newPage')}
-            >
-              New Page
-            </MenuItem>
-            <MenuItem
-              icon={
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-                  <line x1="12" y1="11" x2="12" y2="17" />
-                  <line x1="9" y1="14" x2="15" y2="14" />
-                </svg>
-              }
-              onClick={() => onAction('newFolder')}
-            >
-              New Folder
-            </MenuItem>
-            <MenuDivider />
-            <MenuItem
-              icon={
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                  <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-                </svg>
-              }
-              onClick={() => onAction('rename')}
-            >
-              Rename
-            </MenuItem>
-            <MenuItem
-              icon={
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-                  <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-                </svg>
-              }
-              onClick={() => onAction('editUrl')}
-            >
-              Edit URL
-            </MenuItem>
-            <MenuItem
-              icon={
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-                  <path d="M12 11v6" />
-                  <path d="M9 14l3-3 3 3" />
-                </svg>
-              }
-              onClick={() => onAction('moveTo')}
-            >
-              Move to...
-            </MenuItem>
-            <MenuDivider />
-            <MenuItem
-              icon={
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M9 18l6-6-6-6" />
-                </svg>
-              }
-              onClick={() => onAction('expandAll')}
-            >
-              Expand All
-            </MenuItem>
-            <MenuItem
-              icon={
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M15 18l-6-6 6-6" />
-                </svg>
-              }
-              onClick={() => onAction('collapseAll')}
-            >
-              Collapse All
-            </MenuItem>
-            <MenuDivider />
-            <MenuItem
-              icon={
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2" />
-                </svg>
-              }
-              onClick={() => onAction('regenerateSlugs')}
-            >
-              Regenerate URLs
-            </MenuItem>
-            <MenuDivider />
-            <MenuItem
-              icon={
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <polyline points="3 6 5 6 21 6" />
-                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                </svg>
-              }
-              onClick={() => onAction('delete')}
-              danger
-            >
-              Delete
-            </MenuItem>
-          </>
-        ) : (
-          <>
-            <MenuItem
-              icon={
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                  <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-                </svg>
-              }
-              onClick={() => onAction('edit')}
-            >
-              {puckEnabled ? 'Edit with Visual Editor' : 'Edit'}
-            </MenuItem>
-            {puckEnabled && (
-              <MenuItem
-                icon={
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-                    <line x1="3" y1="9" x2="21" y2="9" />
-                    <line x1="9" y1="21" x2="9" y2="9" />
-                  </svg>
-                }
-                onClick={() => onAction('editInPayload')}
+        {groups.map((group, index) => (
+          <div key={group[0][0]} role="group" style={index > 0 ? { borderTop: '1px solid var(--theme-elevation-100)', marginTop: '4px', paddingTop: '4px' } : undefined}>
+            {group.map(([action, label]) => (
+              <button
+                key={action}
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                onClick={() => onAction(action)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '10px',
+                  width: '100%',
+                  padding: '8px 12px',
+                  border: 'none',
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                  fontSize: '14px',
+                  color: action === 'delete' ? 'var(--theme-error-500, #ef4444)' : 'var(--theme-elevation-800)',
+                }}
               >
-                Edit in Payload
-              </MenuItem>
-            )}
-            <MenuItem
-              icon={
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-                  <polyline points="15 3 21 3 21 9" />
-                  <line x1="10" y1="14" x2="21" y2="3" />
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden style={{ flexShrink: 0 }}>
+                  {icons[action]}
                 </svg>
-              }
-              onClick={() => onAction('editInNewTab')}
-            >
-              Open in New Tab
-            </MenuItem>
-            {node.slug && (
-              <MenuItem
-                icon={
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <circle cx="12" cy="12" r="10" />
-                    <line x1="2" y1="12" x2="22" y2="12" />
-                    <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
-                  </svg>
-                }
-                onClick={() => onAction('viewOnSite')}
-              >
-                View on Site
-              </MenuItem>
-            )}
-            {node.slug && (
-              <MenuItem
-                icon={
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                  </svg>
-                }
-                onClick={() => onAction('copySlug')}
-              >
-                Copy Slug
-              </MenuItem>
-            )}
-            <MenuDivider />
-            <MenuItem
-              icon={
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                </svg>
-              }
-              onClick={() => onAction('duplicate')}
-            >
-              Duplicate
-            </MenuItem>
-            <MenuItem
-              icon={
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                  <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-                </svg>
-              }
-              onClick={() => onAction('rename')}
-            >
-              Rename
-            </MenuItem>
-            <MenuItem
-              icon={
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-                  <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-                </svg>
-              }
-              onClick={() => onAction('editUrl')}
-            >
-              Edit URL
-            </MenuItem>
-            <MenuItem
-              icon={
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-                  <path d="M12 11v6" />
-                  <path d="M9 14l3-3 3 3" />
-                </svg>
-              }
-              onClick={() => onAction('moveTo')}
-            >
-              Move to...
-            </MenuItem>
-            {node.slugHistory && node.slugHistory.length > 0 && (
-              <MenuItem
-                icon={
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <circle cx="12" cy="12" r="10" />
-                    <polyline points="12 6 12 12 16 14" />
-                  </svg>
-                }
-                onClick={() => onAction('urlHistory')}
-              >
-                URL History
-              </MenuItem>
-            )}
-            <MenuDivider />
-            {node.status === 'draft' ? (
-              <MenuItem
-                icon={
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
-                    <polyline points="22 4 12 14.01 9 11.01" />
-                  </svg>
-                }
-                onClick={() => onAction('publish')}
-              >
-                Publish
-              </MenuItem>
-            ) : (
-              <MenuItem
-                icon={
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <circle cx="12" cy="12" r="10" />
-                    <line x1="4.93" y1="4.93" x2="19.07" y2="19.07" />
-                  </svg>
-                }
-                onClick={() => onAction('unpublish')}
-              >
-                Unpublish
-              </MenuItem>
-            )}
-            <MenuDivider />
-            <MenuItem
-              icon={
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <polyline points="3 6 5 6 21 6" />
-                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                </svg>
-              }
-              onClick={() => onAction('delete')}
-              danger
-            >
-              Delete
-            </MenuItem>
-          </>
-        )}
+                {label}
+              </button>
+            ))}
+          </div>
+        ))}
       </div>
     </>
-  )
-}
-
-interface MenuItemProps {
-  children: ReactNode
-  icon?: ReactNode
-  onClick: () => void
-  danger?: boolean
-}
-
-function MenuItem({ children, icon, onClick, danger }: MenuItemProps) {
-  return (
-    <button
-      onClick={onClick}
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: '10px',
-        width: '100%',
-        padding: '8px 12px',
-        border: 'none',
-        background: 'transparent',
-        cursor: 'pointer',
-        textAlign: 'left',
-        color: danger ? 'var(--theme-error-500, #ef4444)' : 'var(--theme-elevation-800)',
-        fontSize: '14px',
-      }}
-      onMouseEnter={(e) => {
-        e.currentTarget.style.backgroundColor = danger
-          ? 'var(--theme-error-50, #fef2f2)'
-          : 'var(--theme-elevation-50)'
-      }}
-      onMouseLeave={(e) => {
-        e.currentTarget.style.backgroundColor = 'transparent'
-      }}
-    >
-      {icon && (
-        <span
-          style={{
-            width: '16px',
-            height: '16px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexShrink: 0,
-          }}
-        >
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            {icon}
-          </svg>
-        </span>
-      )}
-      {children}
-    </button>
-  )
-}
-
-function MenuDivider() {
-  return (
-    <div
-      style={{
-        height: '1px',
-        backgroundColor: 'var(--theme-elevation-100)',
-        margin: '4px 0',
-      }}
-    />
   )
 }
 

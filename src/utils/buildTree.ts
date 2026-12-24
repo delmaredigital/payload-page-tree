@@ -4,6 +4,8 @@ export interface BuildTreeOptions {
   collections: string[]
   /** Folder segment field to normalize into TreeNode.pathSegment. Defaults to pathSegment. */
   segmentFieldName?: string
+  /** Page segment field, for the same. Defaults to pageSegment. */
+  pageSegmentFieldName?: string
 }
 
 /**
@@ -67,6 +69,7 @@ export function buildTreeStructure(
       type: 'page',
       name: page.title || `Page ${page.id}`,
       slug: page.slug,
+      pathSegment: (page as unknown as Record<string, unknown>)[options.pageSegmentFieldName ?? 'pageSegment'] as string | undefined,
       status: page._status,
       children: [],
       pageCount: 0,

@@ -3,7 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import * as React from 'react'
 import { PageTreeClient } from '../../src/components/PageTreeClient.js'
 import { ContextMenuProvider } from '../../src/components/ContextMenu.js'
-import { ConfirmationModal } from '../../src/components/ConfirmationModal.js'
+import { NEW_NODE_ID } from '../../src/components/newNode.js'
+import { ConfirmationModal, UrlChange } from '../../src/components/ConfirmationModal.js'
 import { EditUrlModal } from '../../src/components/EditUrlModal.js'
 import type { TreeNode } from '../../src/types.js'
 
@@ -34,7 +35,7 @@ vi.mock('next/navigation.js', () => ({ useRouter: () => router }))
 vi.mock('sonner', () => ({ Toaster: () => null, toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('../../src/components/TreeNode.js', () => ({ TreeNode: () => null }))
 vi.mock('../../src/components/ContextMenu.js', () => ({ ContextMenuProvider: () => null }))
-vi.mock('../../src/components/ConfirmationModal.js', () => ({ ConfirmationModal: () => null }))
+vi.mock('../../src/components/ConfirmationModal.js', () => ({ ConfirmationModal: () => null, UrlChange: () => null }))
 vi.mock('../../src/components/SlugHistoryModal.js', () => ({ SlugHistoryModal: () => null }))
 vi.mock('../../src/components/FolderSelectModal.js', () => ({ FolderSelectModal: () => null }))
 vi.mock('../../src/components/EditUrlModal.js', () => ({ EditUrlModal: () => null }))
@@ -54,7 +55,8 @@ afterEach(() => vi.unstubAllGlobals())
 it.each(['page', 'folder'] as const)('sends the selected %s through the real delete confirmation callback', async (type) => {
   const node: TreeNode = { id: `${type}-1`, rawId: '1', type, name: 'Selected', children: [], pageCount: 0, sortOrder: 0,
     ...(type === 'page' ? { collection: 'posts' } : {}) }
-  const fetch = vi.fn(async () => Response.json({ success: true }))
+  // It shows posts, but the pages in the folder would be deleted too
+  const fetch = vi.fn(async (path: string) => Response.json(path.includes('folder-impact') ? { childPageCount: 3 } : { success: true }))
   vi.stubGlobal('fetch', fetch)
   const render = () => {
     hooks.index = 0
@@ -65,9 +67,9 @@ it.each(['page', 'folder'] as const)('sends the selected %s through the real del
   const pending = render()
   const modal = findElement(pending, ConfirmationModal, element => element.props.danger === true)
   expect(modal.props.isOpen).toBe(true)
+  if (type === 'folder') expect(modal.props.message).toContain('3 pages')
   await modal.props.onConfirm()
-  expect(fetch).toHaveBeenCalledTimes(1)
-  const [path, init] = fetch.mock.calls[0] as unknown as [string, RequestInit]
+  const [path, init] = fetch.mock.calls.at(-1) as unknown as [string, RequestInit]
   const query = new URL(path, 'http://localhost').searchParams
   expect(init.method).toBe('DELETE')
   expect(query.get('id')).toBe('1')
@@ -102,10 +104,24 @@ it.each([['newPage', 'es', '?locale=es'], ['newFolder', 'es', '?locale=es'], ['n
   const folder: TreeNode = { id: 'folder-1', rawId: '1', type: 'folder', name: 'Folder', children: [], pageCount: 0, sortOrder: 0, folderId: null }
   const fetch = vi.fn(async () => Response.json({ success: false }))
   vi.stubGlobal('fetch', fetch)
-  const root = PageTreeClient({ treeData: [folder], collections: ['pages'], selectedCollection: 'pages', adminRoute: '/admin', locale })
-  await findElement(root, ContextMenuProvider).props.onAction(folder, action)
+  const render = () => {
+    hooks.index = 0
+    return PageTreeClient({ treeData: [folder], collections: ['pages'], selectedCollection: 'pages', adminRoute: '/admin', locale })
+  }
+  const tree = () => findElement(render(), Tree).props
+  await findElement(render(), ContextMenuProvider).props.onAction(folder, action)
+  // It is only made once it has a name, so that its URL comes from that name
+  expect(tree().data[0].children).toMatchObject([{ id: NEW_NODE_ID, type: action === 'newPage' ? 'page' : 'folder' }])
+  await tree().onRename({ id: NEW_NODE_ID, name: ' ' })
+  expect(tree().data[0].children).toEqual([])
+  expect(fetch).not.toHaveBeenCalled()
+
+  await findElement(render(), ContextMenuProvider).props.onAction(folder, action)
+  void tree().onRename({ id: NEW_NODE_ID, name: ' Precios ' })
   await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
-  expect((fetch.mock.calls[0] as unknown as [string])[0]).toBe(`/api/page-tree/create${query}`)
+  const [path, init] = fetch.mock.calls[0] as unknown as [string, RequestInit]
+  expect(path).toBe(`/api/page-tree/create${query}`)
+  expect(JSON.parse(init.body as string)).toMatchObject({ name: 'Precios', parentId: '1' })
 })
 
 /** A folder with a few pages, and what the tree shows of them after each change. */
@@ -204,7 +220,7 @@ it('warns before closing the page only while changes wait for their turn', async
 })
 
 /** Services (folder 1) > Legal (folder 2) > two pages, one of which has the same number as folder 2. */
-function nestedTree(fetch = vi.fn(async (_path: string, _init?: RequestInit): Promise<Response> => accepted())) {
+function nestedTree(fetch = vi.fn(async (_path: string, _init?: RequestInit): Promise<Response> => accepted()), customUrls = false) {
   vi.stubGlobal('fetch', fetch)
   vi.spyOn(console, 'error').mockImplementation(() => {})
   const page = (id: string, slug: string): TreeNode => ({ id: `page-${id}`, rawId: id, type: 'page', collection: 'pages', name: id, slug, children: [], pageCount: 0, sortOrder: 0, folderId: 'folder-2' })
@@ -212,7 +228,7 @@ function nestedTree(fetch = vi.fn(async (_path: string, _init?: RequestInit): Pr
   let treeData = [folder('1', 'services', null, [folder('2', 'legal', 'folder-1', [page('2', 'services/legal/a'), page('3', 'services/legal/b')])])]
   const render = () => {
     hooks.index = 0
-    return PageTreeClient({ treeData, collections: ['pages'], selectedCollection: 'pages', adminRoute: '/admin' })
+    return PageTreeClient({ treeData, collections: ['pages'], selectedCollection: 'pages', adminRoute: '/admin', customUrls })
   }
   render()
   return {
@@ -271,9 +287,38 @@ it('asks before it regenerates the addresses in a folder, with the number of pag
   const { act, legal, dialog, fetch } = nestedTree(vi.fn(async (path: string) => Response.json(path.includes('folder-impact') ? { childPageCount: 12 } : { success: true, count: 12 })))
   await act(legal(), 'regenerateSlugs')
   expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/api/page-tree/folder-impact?folderId=2'])
-  expect(`${dialog().message} ${dialog().details}`).toContain('12 pages')
+  expect(dialog().message).toContain('12 pages')
   await dialog().onConfirm()
   await settle()
   expect(fetch.mock.calls.at(-1)).toMatchObject(['/api/page-tree/regenerate-slugs?folderId=2', { method: 'POST' }])
   expect(dialog()).toBeUndefined()
+})
+
+it('shows the URL of a page or folder before and after a move, and does not ask when it stays the same', async () => {
+  const { tree, dialog, fetch } = nestedTree()
+  const urls = () => findElement(dialog().message, UrlChange).props
+  tree().onMove({ dragIds: ['page-2'], parentId: 'folder-1', index: 0 })
+  expect(urls()).toEqual({ from: '/services/legal/a', to: '/services/a' })
+  dialog().onCancel()
+  tree().onMove({ dragIds: ['folder-2'], parentId: null, index: 0 })
+  expect(urls()).toEqual({ from: '/services/legal/...', to: '/legal/...' })
+  dialog().actions[0].onClick()
+  await settle()
+  // Its pages kept their URLs. Back in its old place they would get the same ones, so there is nothing to ask for this page.
+  tree().onMove({ dragIds: ['page-3'], parentId: 'folder-1', index: 0 })
+  dialog().actions[0].onClick()
+  tree().onMove({ dragIds: ['folder-2'], parentId: 'folder-1', index: 0 })
+  dialog().actions[0].onClick()
+  await settle()
+  fetch.mockClear()
+  tree().onMove({ dragIds: ['page-3'], parentId: 'folder-2', index: 0 })
+  expect(dialog()).toBeUndefined()
+  await settle()
+  expect(JSON.parse(fetch.mock.calls[0][1]!.body as string)).toMatchObject({ newParentId: '2', updateSlugs: false })
+})
+
+it('promises no new URL when the site builds its own', () => {
+  const { tree, dialog } = nestedTree(undefined, true)
+  tree().onMove({ dragIds: ['page-2'], parentId: 'folder-1', index: 0 })
+  expect(findElement(dialog().message, UrlChange).props).toEqual({ from: '/services/legal/a' })
 })

@@ -2,6 +2,7 @@ import { userRead } from '../utils/readAccess.js'
 import type { ComponentType, ReactNode } from 'react'
 import type { AdminViewProps, Locale, VisibleEntities } from 'payload'
 import type { FolderDocument, PageDocument } from '../types.js'
+import { SetStepNav } from '@payloadcms/ui'
 import { PageTreeClient } from './PageTreeClient.js'
 import { getVisibleEntities } from '@payloadcms/ui/shared'
 import { buildTreeStructure } from '../utils/buildTree.js'
@@ -20,6 +21,14 @@ export type AdminTemplate = ComponentType<
     visibleEntities: VisibleEntities
   }
 >
+
+/** A name from a collection's config, in the language of the admin panel. */
+function labelIn(label: unknown, i18n: AdminViewProps['initPageResult']['req']['i18n']): string | undefined {
+  if (typeof label === 'function') return labelIn(label({ i18n, t: i18n.t }), i18n)
+  if (typeof label === 'string') return label
+  const byLanguage = label as Record<string, string> | null | undefined
+  return byLanguage?.[i18n.language] ?? byLanguage?.[i18n.fallbackLanguage as string] ?? Object.values(byLanguage ?? {})[0]
+}
 
 /** The Page Tree view, inside the admin template of the Payload that runs it. */
 export async function renderPageTreeView(
@@ -43,6 +52,8 @@ export async function renderPageTreeView(
     collections: string[]
     folderSlug: string
     segmentFieldName?: string
+    pageSegmentFieldName?: string
+    customUrls?: boolean
   } | undefined
 
   // Fallback to defaults if config not found (shouldn't happen if plugin is properly configured)
@@ -110,7 +121,14 @@ export async function renderPageTreeView(
   const treeData = buildTreeStructure(folders, allPages, {
     collections: [validSelectedCollection],
     segmentFieldName: pageTreeConfig?.segmentFieldName,
+    pageSegmentFieldName: pageTreeConfig?.pageSegmentFieldName,
   })
+
+  const collectionLabels = Object.fromEntries(collections.flatMap((slug) => {
+    const { singular, plural } = payload.config.collections.find((collection) => collection.slug === slug)?.labels ?? {}
+    const labels = { singular: labelIn(singular, req.i18n), plural: labelIn(plural, req.i18n) }
+    return labels.singular && labels.plural ? [[slug, labels as { singular: string; plural: string }]] : []
+  }))
 
   // Get visible entities for the sidebar navigation
   const visibleEntities = getVisibleEntities({ req })
@@ -146,32 +164,18 @@ export async function renderPageTreeView(
           padding: '20px',
         }}
       >
-        <div
+        <SetStepNav nav={[{ label: 'Page Tree' }]} />
+        <h1
           style={{
-            marginBottom: '24px',
+            fontSize: '24px',
+            fontWeight: 600,
+            lineHeight: 1.25,
+            color: 'var(--theme-elevation-800)',
+            margin: '0 0 20px',
           }}
         >
-          <h1
-            style={{
-              fontSize: '24px',
-              fontWeight: 600,
-              lineHeight: 1.25,
-              color: 'var(--theme-elevation-800)',
-              margin: 0,
-            }}
-          >
-            Page Tree
-          </h1>
-          <p
-            style={{
-              fontSize: '14px',
-              color: 'var(--theme-elevation-500)',
-              marginTop: '4px',
-            }}
-          >
-            View and navigate your page hierarchy
-          </p>
-        </div>
+          Page Tree
+        </h1>
 
         <PageTreeClient
           treeData={treeData}
@@ -180,6 +184,8 @@ export async function renderPageTreeView(
           locale={payload.config.localization ? req.locale ?? undefined : undefined}
           adminRoute={adminRoute}
           puckEnabled={puckEnabled}
+          collectionLabels={collectionLabels}
+          customUrls={pageTreeConfig?.customUrls}
         />
       </div>
     </DefaultTemplate>
