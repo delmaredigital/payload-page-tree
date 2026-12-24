@@ -510,3 +510,28 @@ it('shows a page in its dialogs as it is now, not as it was when they opened', a
   serverSends([{ id: 'folder-1', rawId: '1', type: 'folder', name: 'services', pathSegment: 'services', pageCount: 0, sortOrder: 0, folderId: null, children: [] }, { ...page, slug: 'renamed', folderId: null }])
   expect(findElement(dialog().message, UrlChange).props.from).toBe('/renamed')
 })
+
+it('asks again when a refresh brings a tree from before a change that was answered since', async () => {
+  const { act, tree, legal, serverSends, render } = nestedTree(vi.fn(async (path: string) => path.includes('duplicate') ? Response.json({ success: true, title: 'Copy' }) : accepted()))
+  const read = () => tree().data[0].children[0].children.map(({ name }: TreeNode) => name)
+  const asRead = structuredClone(tree().data)
+  const copy = () => structuredClone(asRead) as TreeNode[]
+  // The copy is answered, so the tree is asked for. It is read before the move, and arrives after its answer.
+  await act(legal().children[0], 'duplicate')
+  expect(router.refresh).toHaveBeenCalledTimes(1)
+  tree().onMove({ dragIds: ['page-3'], parentId: 'folder-2', index: 0 })
+  await settle()
+  expect(read()).toEqual(['3', '2'])
+  serverSends(copy())
+  expect(read()).toEqual(['3', '2'])
+  expect(router.refresh).toHaveBeenCalledTimes(2)
+  // This one began after the move
+  const now = copy()
+  now[0].children[0].children.reverse()
+  now[0].children[0].name = 'Read again'
+  serverSends(now)
+  render()
+  expect(read()).toEqual(['3', '2'])
+  expect(tree().data[0].children[0].name).toBe('Read again')
+  expect(router.refresh).toHaveBeenCalledTimes(2)
+})

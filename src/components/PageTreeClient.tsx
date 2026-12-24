@@ -267,7 +267,14 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
   const unanswered = useRef(0)
   // Whether the server has something the tree does not show, such as new addresses
   const outdated = useRef(false)
+  // How many changes the server has answered, and how many it had when the tree was last asked for
+  const answered = useRef(0)
+  const answeredAtRefresh = useRef(0)
   const router = useRouter()
+  const refresh = useCallback(() => {
+    answeredAtRefresh.current = answered.current
+    router.refresh()
+  }, [router])
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
       if (waiting.current > 0) event.preventDefault()
@@ -280,6 +287,11 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
   useEffect(() => {
     if (unanswered.current > 0) {
       outdated.current = true
+      return
+    }
+    // One that was asked for before a change was answered can be from before it too
+    if (answeredAtRefresh.current !== answered.current) {
+      refresh()
       return
     }
     setSaved(treeData)
@@ -330,12 +342,13 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
     try {
       return await answer(request)
     } finally {
+      answered.current++
       if (--unanswered.current === 0 && outdated.current) {
         outdated.current = false
-        router.refresh()
+        refresh()
       }
     }
-  }, [router])
+  }, [refresh])
 
   // Execute the actual move operation
   const executeMove = useCallback(
