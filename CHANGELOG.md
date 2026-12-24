@@ -26,6 +26,7 @@ Run `payload generate:importmap` after updating, for the previous URLs on a page
 ### Fixed
 
 - **Dragging into an order**: Pages and folders often went to another place than where you dropped them, or back to the old one after a reload, when you published a draft, saved an edit screen that was already open, or restored a version. They now stay where you put them, between pages and folders alike. Pages of other collections in the same folder, and those you can't see, keep their place too. Moving one page doesn't touch the others: no new versions, no new dates.
+- **Payload 3 before 3.69**: The tree screen used something that Payload only offers from 3.69.0 on, so it could not open on older versions. It now works from 3.54.0.
 - **Keyboard shortcuts**: After a click or the arrow keys, F2 and Delete did nothing, and Enter renamed a page instead of opening it. They now do what the line below the tree says. Shift+F10 opens the menu, which works with the arrow keys and Escape.
 - **Narrow screens**: Long titles are shortened instead of pushing the rest of the row off the screen, and dialogs fit on a phone.
 - **Pages from before this plugin**: A page that had a URL but no part of its own got one from its title when it was moved with “Update URL”, such as `/about/contact` for `/contact-us`. It now keeps the last part of its URL, also when that has letters or dots that a new URL would not get, such as `About.html`.
