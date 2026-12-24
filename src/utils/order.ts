@@ -2,8 +2,9 @@ import { commitTransaction, initTransaction, killTransaction } from 'payload'
 import type { CollectionBeforeChangeHook, CollectionSlug, PayloadRequest, TypedLocale, Where } from 'payload'
 import type { TreeItemRef } from '../types.js'
 import { compareInLevel } from './buildTree.js'
-import { holdInOrder } from './holdPage.js'
+import { holdRow, takeTurn } from './holdPage.js'
 import { trustedRead, userRead } from './readAccess.js'
+import { writeOrder } from './writeOrder.js'
 
 /** The distance between two neighbors when a folder is numbered: room for ten moves into the same gap. */
 const STEP = 1024
@@ -22,8 +23,8 @@ export function createKeepOrderHook(collection: string): CollectionBeforeChangeH
   return async ({ context, data, operation, originalDoc, req }) => {
     const id = originalDoc?.id
     if (operation !== 'update' || id === undefined || context?.pageTreeOrder === orderContext(collection, id).pageTreeOrder) return data
-    // Otherwise a move could number the folder between this read and the save. Saving a draft leaves the live document alone.
-    if (data._status !== 'draft' && (await req.transactionID)) await holdInOrder(req, collection, [id])
+    // Otherwise a move could number the folder between this read and the save
+    if (await req.transactionID) await holdRow(req, collection, id)
     const live = await req.payload.db.findOne<{ id: string | number; sortOrder?: number | null }>({
       collection: collection as CollectionSlug,
       req,
@@ -56,32 +57,64 @@ interface Item {
   type: 'folder' | 'page'
   collection: string
   id: string | number
+  /** Read only where it decides, which is between items with the same number. */
   name: string
   sortOrder: number
 }
 type Moved = Pick<Item, 'collection' | 'id'>
 const isSame = (a: Moved, b: Moved) => a.collection === b.collection && String(a.id) === String(b.id)
 
-/** The folders and pages of every collection in a folder, in the order the tree shows them. */
-async function readLevel(req: PayloadRequest, { collections, folderSlug }: LevelOptions, parentId: string | number | null, locale?: string): Promise<Item[]> {
-  const { locale: requested, fallbackLocale } = req
+/**
+ * The folders and pages of every collection in a folder, with their numbers. Straight from the database, so no hook
+ * of the site runs on them. What this user can't see is there too, because it keeps its place. None of it is ever sent back.
+ */
+async function readLevel(req: PayloadRequest, { collections, folderSlug }: LevelOptions, parentId: string | number | null): Promise<Item[]> {
   const level: Item[] = []
+  for (const collection of [folderSlug, ...collections]) {
+    const { docs } = await req.payload.db.find<{ id: string | number; sortOrder?: number | null }>({
+      collection: collection as CollectionSlug,
+      limit: 0,
+      pagination: false,
+      req,
+      select: { sortOrder: true },
+      where: { and: [{ folder: { equals: parentId } }, ...(req.payload.collections[collection as CollectionSlug]?.config.trash ? [{ deletedAt: { exists: false } }] : [])] },
+    })
+    level.push(...docs.map(({ id, sortOrder }): Item => ({ type: collection === folderSlug ? 'folder' : 'page', collection, id, name: '', sortOrder: sortOrder ?? 0 })))
+  }
+  return level.sort(compareInLevel)
+}
+
+const kindOf = ({ sortOrder, type }: Item) => `${type} ${sortOrder}`
+
+/** The same, in the order the tree shows those with the same number: by name, read as the tree reads it. */
+async function sortByName(req: PayloadRequest, { folderSlug }: LevelOptions, level: Item[], parentId: string | number | null, locale?: string): Promise<Item[]> {
+  const count = new Map<string, number>()
+  for (const item of level) count.set(kindOf(item), (count.get(kindOf(item)) ?? 0) + 1)
+  const same = level.filter((item) => count.get(kindOf(item))! > 1)
+  const { locale: requested, fallbackLocale } = req
+  const named: Item[] = []
+  const done = new Set<Item>()
   try {
-    for (const collection of [folderSlug, ...collections]) {
+    for (const collection of new Set(same.map((item) => item.collection))) {
+      const items = new Map(same.filter((item) => item.collection === collection).map((item) => [String(item.id), item]))
+      const orders = [...new Set([...items.values()].map(({ sortOrder }) => sortOrder))]
       const isFolder = collection === folderSlug
+      // Whole documents: a hook of the site can make the title, and would not expect half of one
       const { docs } = await req.payload.find({
         collection: collection as CollectionSlug,
-        depth: 0,
+        depth: isFolder ? 1 : 0,
         limit: 0,
         pagination: false,
-        select: { [isFolder ? 'name' : 'title']: true, sortOrder: true } as never,
-        where: { folder: { equals: parentId } } as Where,
+        where: { and: [{ folder: { equals: parentId } }, { or: [{ sortOrder: { in: orders } }, ...(orders.includes(0) ? [{ sortOrder: { exists: false } }] : [])] }] } as Where,
         ...(locale ? { locale: locale as TypedLocale } : {}),
-        // Trusted on purpose: what this user can't see keeps its place too. None of it is ever sent back.
+        // Trusted on purpose, as above
         ...trustedRead(req),
       })
-      for (const doc of docs as { id: string | number; name?: string; title?: string; sortOrder?: number | null }[]) {
-        level.push({ type: isFolder ? 'folder' : 'page', collection, id: doc.id, name: (isFolder ? doc.name : doc.title) || `Page ${doc.id}`, sortOrder: doc.sortOrder ?? 0 })
+      for (const doc of docs as { id: string | number; name?: string; title?: string }[]) {
+        const item = items.get(String(doc.id))
+        if (!item) continue
+        named.push({ ...item, name: (isFolder ? doc.name : doc.title) || `Page ${doc.id}` })
+        done.add(item)
       }
     }
   } finally {
@@ -89,42 +122,29 @@ async function readLevel(req: PayloadRequest, { collections, folderSlug }: Level
     req.locale = requested
     req.fallbackLocale = fallbackLocale
   }
-  return level.sort(compareInLevel)
+  // Those with the same name too stay as they were read, which is how the tree has them
+  return [...named, ...level.filter((item) => !done.has(item))].sort(compareInLevel)
 }
 
-/** Which of these the user can see, asked the way the tree does. */
-async function readVisible(req: PayloadRequest, collection: string, ids: (string | number)[]): Promise<Set<string>> {
-  const { docs } = await req.payload.find({
-    collection: collection as CollectionSlug,
-    depth: 0,
-    limit: 0,
-    pagination: false,
-    select: { sortOrder: true } as never,
-    where: { id: { in: ids } },
-    ...userRead(req),
-  })
-  return new Set(docs.map(({ id }) => String(id)))
+/** Whether the user can see it. Counts, so that no hook of the site runs on it. */
+async function isVisible(req: PayloadRequest, { collection, id }: Moved): Promise<boolean> {
+  try {
+    return (await req.payload.count({ collection: collection as CollectionSlug, where: { id: { equals: id } }, ...userRead(req) })).totalDocs > 0
+  } catch (error) {
+    if ((error as { status?: number } | null)?.status === 403) return false
+    throw error
+  }
 }
 
-/** The one it goes in front of. `undefined` for the end. */
-async function findNext(req: PayloadRequest, { collections, folderSlug }: LevelOptions, level: Item[], moved: Moved, place: Place): Promise<Item | undefined> {
-  const others = level.filter((item) => !isSame(item, moved))
-  const neighbor = place.before ?? place.after
-  if (neighbor) {
-    const collection = neighbor.type === 'folder' ? folderSlug : neighbor.collection!
-    const at = others.findIndex((item) => isSame(item, { collection, id: neighbor.id }))
-    if (at < 0 || !(await readVisible(req, collection, [others[at].id])).size) throw new FolderChanged()
-    return others[place.before ? at : at + 1]
+/** The one that a tab from before this version means: it counts the rows it shows, the folders and one collection, with the moved row. */
+async function findAtIndex(req: PayloadRequest, { collections, folderSlug }: LevelOptions, level: Item[], moved: Moved, parentId: string | number | null, index: number): Promise<Item | undefined> {
+  const visible = new Set<string>()
+  const shown = [folderSlug, moved.collection === folderSlug ? collections[0] : moved.collection]
+  for (const collection of shown) {
+    const { docs } = await req.payload.find({ collection: collection as CollectionSlug, depth: 0, limit: 0, pagination: false, where: { folder: { equals: parentId } } as Where, ...userRead(req) })
+    for (const { id } of docs) visible.add(`${collection} ${id}`)
   }
-  if (place.index === undefined) return undefined
-  // A tab from before this version counts the rows it shows: the folders and one collection, with the moved row
-  const shown: Item[] = []
-  for (const collection of [folderSlug, moved.collection === folderSlug ? collections[0] : moved.collection]) {
-    const items = level.filter((item) => item.collection === collection)
-    const visible = items.length ? await readVisible(req, collection, items.map(({ id }) => id)) : new Set()
-    shown.push(...items.filter(({ id }) => visible.has(String(id))))
-  }
-  return level.filter((item) => shown.includes(item)).slice(Math.max(0, place.index)).find((item) => !isSame(item, moved))
+  return level.filter(({ collection, id }) => visible.has(`${collection} ${id}`)).slice(Math.max(0, index)).find((item) => !isSame(item, moved))
 }
 
 /**
@@ -139,40 +159,48 @@ export async function findOrder(
   place: Place,
   locale?: string,
 ): Promise<{ sortOrder: number; makeRoom: () => Promise<void> }> {
-  if (req.payload.db.name === 'postgres' && (await req.transactionID)) {
-    // Moves into one folder take turns, and everyone takes the rows in the same order. What is read after that stays true.
-    if (parentId !== null) await holdInOrder(req, options.folderSlug, [parentId])
-    const items: Moved[] = await readLevel(req, options, parentId)
-    if (!items.some((item) => isSame(item, moved))) items.push(moved)
-    for (const collection of [options.folderSlug, ...options.collections]) {
-      await holdInOrder(req, collection, items.filter((item) => item.collection === collection).map(({ id }) => id))
-    }
+  await takeTurn(req, options.folderSlug, parentId)
+  let level = await readLevel(req, options, parentId)
+  let isSorted = new Set(level.map(kindOf)).size === level.length
+  const sort = async () => {
+    if (!isSorted) level = await sortByName(req, options, level, parentId, locale)
+    isSorted = true
   }
 
-  const level = await readLevel(req, options, parentId, locale)
-  const others = level.filter((item) => !isSame(item, moved))
-  const next = await findNext(req, options, level, moved, place)
-  const at = next ? others.indexOf(next) : others.length
-  // New pages have 0, so everything else stays above that
-  const low = others[at - 1]?.sortOrder ?? 0
-  const between = next ? Math.floor((low + next.sortOrder) / 2) : Math.floor(low) + STEP
-  if (between > low && (!next || between < next.sortOrder)) return { sortOrder: between, makeRoom: async () => {} }
+  const neighbor = place.before ?? place.after
+  const ref = neighbor && { collection: neighbor.type === 'folder' ? options.folderSlug : neighbor.collection!, id: neighbor.id }
+  const found = ref && level.find((item) => isSame(item, ref) && !isSame(item, moved))
+  if (ref && (!found || !(await isVisible(req, found)))) throw new FolderChanged()
+  // Among items with the same number, the names say which ones are in front of it
+  if (place.index !== undefined || (found && level.some((item) => item !== found && kindOf(item) === kindOf(found)))) await sort()
 
+  /** Its place among the others, and the number for it if there is room. */
+  const findRoom = async () => {
+    const others = level.filter((item) => !isSame(item, moved))
+    let next: Item | undefined
+    if (found) next = others[others.findIndex((item) => isSame(item, found)) + (place.before ? 0 : 1)]
+    else if (place.index !== undefined) next = await findAtIndex(req, options, level, moved, parentId, place.index)
+    const at = next ? others.indexOf(next) : others.length
+    // New pages have 0, so everything else stays above that
+    const low = others[at - 1]?.sortOrder ?? 0
+    const between = next ? Math.floor((low + next.sortOrder) / 2) : Math.floor(low) + STEP
+    return { others, at, sortOrder: between > low && (!next || between < next.sortOrder) ? between : undefined }
+  }
+  const room = await findRoom()
+  if (room.sortOrder !== undefined) return { sortOrder: room.sortOrder, makeRoom: async () => {} }
+
+  await sort()
+  const { others, at } = await findRoom()
   return {
     sortOrder: (at + 1) * STEP,
     makeRoom: async () => {
-      for (const [index, item] of others.entries()) {
-        const sortOrder = (index < at ? index + 1 : index + 2) * STEP
-        if (item.sortOrder === sortOrder) continue
-        // Straight to the live row, whoever may change it: only its number, so no hooks and no version.
-        // `null` leaves the date alone. Before Payload 3.54 the SQL databases set it all the same.
-        await req.payload.db.updateOne({
-          collection: item.collection as CollectionSlug,
-          id: item.id,
-          data: { sortOrder, updatedAt: null },
-          req,
-          returning: false,
-        })
+      for (const collection of [options.folderSlug, ...options.collections]) {
+        const numbers = new Map<string | number, number>()
+        for (const [index, item] of others.entries()) {
+          const sortOrder = (index < at ? index + 1 : index + 2) * STEP
+          if (item.collection === collection && item.sortOrder !== sortOrder) numbers.set(item.id, sortOrder)
+        }
+        await writeOrder(req, collection, parentId, numbers)
       }
     },
   }
