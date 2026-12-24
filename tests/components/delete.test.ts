@@ -457,10 +457,13 @@ function slowCount() {
 }
 
 it('asks about a folder at once, and only takes an answer when it has counted the pages', async () => {
-  const { tree, dialog, count, fetch } = slowCount()
+  const { act, tree, dialog, count, fetch } = slowCount()
   tree().onMove({ dragIds: ['folder-2'], parentId: null, index: 0 })
   expect(dialog()).toMatchObject({ title: 'Move "legal"', message: 'Counting…', waiting: true })
   expect(dialog().actions.map(({ label }: { label: string }) => label)).toEqual(['Keep existing URL', 'Update URL'])
+  // The question that follows would take the focus from this name, and create a page with half of it
+  await act({ id: 'root', type: 'folder' } as TreeNode, 'newPage')
+  expect(tree().data.map(({ id }: TreeNode) => id)).toEqual(['folder-1'])
   await count(3)
   expect(dialog().waiting).toBeFalsy()
   expect(dialog().title).toBe('Move "legal"')

@@ -824,6 +824,8 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
   // Handle context menu actions
   const handleContextAction = useCallback(
     async (node: TreeNodeType, action: ContextMenuAction) => {
+      // The Tab key can still reach what is behind the question
+      if (asked.current) return
       const rawId = getRawId(node)
 
       switch (action) {
