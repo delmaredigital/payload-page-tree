@@ -79,8 +79,9 @@ async function look(id: number, collection = 'articles') {
 /** Payload keeps one status for a page, or one per language. */
 const isLive = ({ _status }: Doc) => [_status].flatMap((status) => (typeof status === 'string' ? status : Object.values(status))).every((status) => status === 'published')
 
+// With a limit: 0 means none to Payload 3.54 on MongoDB
 const versionsOf = async (id: number, collection = 'articles') =>
-  (await payload.findVersions({ overrideAccess: true, collection: collection as never, where: { parent: { equals: id } }, sort: '-updatedAt', limit: 0, depth: 0, locale: 'all', trash: true })).docs as unknown as Doc[]
+  (await payload.findVersions({ overrideAccess: true, collection: collection as never, where: { parent: { equals: id } }, sort: '-updatedAt', limit: 1000, depth: 0, locale: 'all', trash: true })).docs as unknown as Doc[]
 
 async function folder(name: string, parent?: number) {
   return (await api('POST', '/page-tree/create', { type: 'folder', name, parentId: parent })).body.id as number

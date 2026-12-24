@@ -22,7 +22,20 @@ export async function testDatabase(): Promise<Config['db']> {
     const url = new URL(mongo)
     url.pathname = `/${name}`
     // Without `ensureIndexes` the collections are still being made when a test starts, which a transaction does not wait for.
-    return mongooseAdapter({ url: url.toString(), ensureIndexes: true })
+    const adapter = mongooseAdapter({ url: url.toString(), ensureIndexes: true })
+    return {
+      ...adapter,
+      init: (args) => {
+        const db = adapter.init(args)
+        const { connect } = db
+        db.connect = async function (...options) {
+          await connect?.apply(this, options)
+          // The oldest Payload this plugin takes only waits for the collections themselves
+          await Promise.all(Object.values(db.versions).map((versions) => versions.ensureIndexes()))
+        }
+        return db
+      },
+    }
   }
   const server = process.env.POSTGRES_URL
   if (!server) return sqliteAdapter({ client: { url: ':memory:' } })
