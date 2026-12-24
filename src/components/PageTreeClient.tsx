@@ -137,6 +137,9 @@ function countNestedItems(node: TreeNodeType): { pages: number; folders: number 
 
   for (const child of node.children) {
     if (child.type === 'page') {
+// react-arborist takes everything with a list of children for a folder, and would let people drop into a page
+const getChildren = (node: TreeNodeType) => (node.type === 'folder' ? node.children : null)
+
       pages++
     } else {
       folders++
@@ -324,6 +327,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
       dragIds,
       parentId,
       index,
+            ...(parentId ? { newParentType: parentId.startsWith('page-') ? 'page' : 'folder' } : {}),
     }: {
       dragIds: string[]
       parentId: string | null
@@ -357,6 +361,8 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
         }
 
         // For reordering within the same location, execute immediately
+      if (parentId && findNode(data, parentId)?.type === 'page') return
+
         executeMove(dragIds, parentId, index, node)
         return
       }
@@ -1654,6 +1660,7 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
             gap: '16px',
             flexWrap: 'wrap',
           }}
+              childrenAccessor={getChildren}
         >
           <span>
             <kbd style={kbdStyle}>Enter</kbd> Edit

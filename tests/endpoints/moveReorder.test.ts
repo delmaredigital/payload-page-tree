@@ -122,3 +122,14 @@ it('resolves every page in a legacy reorder batch across collections', async () 
   expect(f.rows.pages[0].sortOrder).toBe(3)
   expect(f.rows.posts[0].sortOrder).toBe(4)
 })
+
+it.each(['page', 'folder'])('refuses to move a %s into a page', async type => {
+  const f = treeFixture()
+  const id = type === 'page' ? '1' : 'leaf'
+  // The number of the page is also the ID of a folder, which is where it would have gone
+  const response = await f.call('move', { type, id, newParentId: 'root', newParentType: 'page', newIndex: 0 })
+  expect(response.status).toBe(400)
+  expect(await response.json()).toEqual({ error: 'Pages and folders can only be moved into a folder' })
+  expect(f.update).not.toHaveBeenCalled()
+  expect((await f.call('move', { type, id, newParentId: 'root', newParentType: 'folder', newIndex: 0 })).status).toBe(200)
+})

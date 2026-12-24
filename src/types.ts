@@ -233,6 +233,8 @@ export interface MovePayload {
   collection?: string
   id: string
   newParentId: string | null
+  /** What `newParentId` is the ID of. Only a folder can be a parent; omitted for legacy callers. */
+  newParentType?: 'folder'
   newIndex: number
 }
 

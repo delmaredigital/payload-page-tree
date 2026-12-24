@@ -165,6 +165,11 @@ export function createMoveHandler(options: TreeEndpointOptions): PayloadHandler 
         return Response.json({ error: 'collection must name a configured page collection' }, { status: 400 })
       }
 
+      // Pages and folders can have the same number: a page's would put it in an unrelated folder
+      if (body.newParentType !== undefined && body.newParentType !== 'folder') {
+        return Response.json({ error: 'Pages and folders can only be moved into a folder' }, { status: 400 })
+      }
+
       // Resolve the target first, then the destination: a hidden destination gets
       // the same 404 as a missing one, as for create.
       const requireReadableDestination = async () => {
