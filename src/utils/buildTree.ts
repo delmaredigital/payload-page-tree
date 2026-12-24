@@ -39,7 +39,7 @@ export function buildTreeStructure(
     })
   }
 
-  // Second pass: build folder hierarchy and count pages
+  // Second pass: build folder hierarchy
   const rootFolders: TreeNode[] = []
 
   for (const folder of folders) {
@@ -82,8 +82,6 @@ export function buildTreeStructure(
     if (folderRawId && folderMap.has(folderRawId)) {
       const folder = folderMap.get(folderRawId)!
       folder.children.push(pageNode)
-      // Update page counts up the tree
-      updatePageCounts(folder, folderMap)
     } else {
       rootPages.push(pageNode)
     }
@@ -113,22 +111,19 @@ export function buildTreeStructure(
 
   const tree = [...rootFolders, ...rootPages]
   sortNodes(tree)
+  countPages(tree)
 
   return tree
 }
 
-/**
- * Update page counts for a folder and all its ancestors
- */
-function updatePageCounts(
-  node: TreeNode,
-  folderMap: Map<string, TreeNode>,
-) {
-  node.pageCount += 1
-
-  if (node.folderId && folderMap.has(node.folderId)) {
-    updatePageCounts(folderMap.get(node.folderId)!, folderMap)
+/** Give every folder the number of pages in it and in the folders below it. */
+function countPages(nodes: TreeNode[]): number {
+  let total = 0
+  for (const node of nodes) {
+    if (node.type === 'folder') node.pageCount = countPages(node.children)
+    total += node.type === 'folder' ? node.pageCount : 1
   }
+  return total
 }
 
 /**
