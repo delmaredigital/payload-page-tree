@@ -313,8 +313,6 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
       const response = await request
       const result = await response.json()
 
-      // Someone else changed the same folder, so show it as it is now
-      if (response.status === 409) outdated.current = true
       if (!response.ok || result.error) {
         throw new Error(result.error || 'Operation failed')
       }
@@ -341,6 +339,10 @@ export function PageTreeClient({ treeData, collections, selectedCollection, admi
     lastChange.current = request.catch(() => {})
     try {
       return await answer(request)
+    } catch (error) {
+      // Someone else may have changed the folder, or it was saved and only the answer got lost
+      if (endpoint === '/page-tree/move') outdated.current = true
+      throw error
     } finally {
       answered.current++
       if (--unanswered.current === 0 && outdated.current) {

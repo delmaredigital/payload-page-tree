@@ -439,8 +439,8 @@ it('goes to the end where only folders of someone else follow, which are shown a
   expect(JSON.parse(fetch.mock.calls[0][1]!.body as string)).not.toHaveProperty('before')
 })
 
-it('loads the tree again when someone else changed the folder', async () => {
-  const { move, shown } = pagesOf(['a', 'b'], async () => Response.json({ error: 'This folder has changed in the meantime. Please try again.' }, { status: 409 }))
+it.each([['is refused', async () => refused()], ['has no answer', async () => { throw new Error('Offline') }]])('loads the tree again after a move that %s', async (_, answer) => {
+  const { move, shown } = pagesOf(['a', 'b'], answer)
   move('a', 1)
   await settle()
   expect(shown()).toEqual(['a', 'b'])
