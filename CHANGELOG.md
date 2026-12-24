@@ -24,8 +24,9 @@ Run `payload generate:importmap` after updating, for the previous URLs on a page
 - **Keyboard shortcuts**: After a click or the arrow keys, F2 and Delete did nothing, and Enter renamed a page instead of opening it. They now do what the line below the tree says. Shift+F10 opens the menu, which works with the arrow keys and Escape.
 - **Narrow screens**: Long titles are shortened instead of pushing the rest of the row off the screen, and dialogs fit on a phone.
 - **Pages from before this plugin**: A page that had a URL but no part of its own got one from its title when it was moved with “Update URL”, such as `/about/contact` for `/contact-us`. It now keeps the last part of its URL.
-- **A search without results** says so instead of showing an empty box.
-- **Edit URL** no longer changes size while it looks up a folder's pages.
+- **Search**: A space after the words hid every result. A search that finds nothing says so instead of showing an empty box.
+- **Edit URL** shows the URL before and after. For a page that kept its URL when it was moved, pressing Enter without a change gave it a new one; now only the Save button does. The dialog also no longer changes size while it looks up a folder's pages.
+- **Renaming**: Switching to another window while you typed a name saved the half of it. The row now waits until you are back.
 - **The breadcrumb** at the top still named the screen you came from, and nothing showed that the tree was loading.
 
 ## [0.5.1] - 2026-12-24
