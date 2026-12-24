@@ -145,7 +145,9 @@ async function updateReadableTarget(update: () => Promise<unknown>) {
  * the update, so that nobody can cause one without the right to the other.
  */
 async function requireUpdate(req: PayloadRequest, { collection, id }: { collection: string; id: string | number }, data: Record<string, unknown>) {
-  const allowed = await req.payload.collections[collection as CollectionSlug].config.access.update({ id, data, req })
+  // Payload 4 also tells the rule which collection it is for
+  const args = { id, slug: collection as CollectionSlug, data, req }
+  const allowed = await req.payload.collections[collection as CollectionSlug].config.access.update(args)
   const where = { and: [{ id: { equals: id } }, ...(typeof allowed === 'object' ? [allowed] : [])] }
   if (!allowed || !(await req.payload.count({ collection: collection as CollectionSlug, where, ...trustedRead(req) })).totalDocs) {
     throw Object.assign(new Error('Update denied'), { status: 403 })
