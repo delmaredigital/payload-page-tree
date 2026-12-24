@@ -133,7 +133,8 @@ it.runIf(databaseName === 'SQLite')('keeps the order when it can not write all o
   }
   const db = payload.db as any
   const original = db.execute
-  for (let writes = 1; writes < 8; writes++) {
+  // Seven writes in all: five pages, of which two have a version. The first page can keep its number.
+  for (let writes = 0; writes < 7; writes++) {
     let left = writes
     db.execute = function (this: unknown, args: Doc) {
       if (args.raw?.startsWith('update') && left-- <= 0) throw new Error('The disk is full')
