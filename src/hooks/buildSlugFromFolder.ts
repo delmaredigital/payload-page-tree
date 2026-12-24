@@ -91,6 +91,11 @@ export function createBuildSlugHook(options: BuildSlugOptions): CollectionBefore
     if (!pageSegment && originalDoc?.[pageSegmentFieldName]) {
       pageSegment = originalDoc[pageSegmentFieldName]
     }
+    // A page from before this plugin has a URL but no segment. Its last part is the segment, as for Duplicate.
+    if (!pageSegment && operation === 'update' && typeof originalDoc?.slug === 'string') {
+      pageSegment = originalDoc.slug.split('/').pop()
+      if (pageSegment) data[pageSegmentFieldName] = pageSegment
+    }
     // Only auto-generate from title on CREATE, or if truly no segment exists anywhere
     // This prevents overwriting an intentional segment with slugify(title) during moves/updates
     if (!pageSegment && data.title && (operation === 'create' || !originalDoc?.[pageSegmentFieldName])) {

@@ -65,6 +65,15 @@ describe('page tree on a real Payload', () => {
     expect(await read('pages', page)).toMatchObject({ folder: services, slug: 'legal/appeals' })
   })
 
+  it('keeps the last part of the URL of a page from before the plugin, instead of its title', async () => {
+    const folder = await add('folder', 'About')
+    const { id } = await payload.create({ overrideAccess: true, collection: 'posts' as never, data: { title: 'Contact' } as never }) as { id: number }
+    const { docs: [row] } = await payload.db.find({ collection: 'posts' as never, where: { id: { equals: id } } })
+    await payload.db.updateOne({ collection: 'posts' as never, id, data: { ...(row as object), slug: 'contact-us', pageSegment: null } as never })
+    expect((await api('POST', '/page-tree/move', { type: 'page', collection: 'posts', id: String(id), newParentId: folder, newIndex: 0, updateSlugs: true })).status).toBe(200)
+    expect(await read('posts', id)).toMatchObject({ slug: 'about/contact-us', pageSegment: 'contact-us', title: 'Contact' })
+  })
+
   it('redirects every old address of a page, and only those', async () => {
     const folder = await add('folder', 'Archive')
     const page = await add('page', 'First', folder)
