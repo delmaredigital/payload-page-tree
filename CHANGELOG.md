@@ -20,7 +20,6 @@ Run `payload generate:importmap` after updating, for the previous URLs on a page
 - **On the edit screen of a page**: “Page Segment” is now called “Last Part of the URL” and comes right after the slug it belongs to, and “Slug History” is called “Previous URLs” and shows each one without opening it. The fields, their names and their data are the same.
 - **In the navigation**: The link is called “Page Tree”, like the screen it opens, and stands by itself unless you set `adminView.navLabel`.
 - **Plainer words**: Messages and labels say “URL” instead of “slug”, “segment” or “cascade”, and buttons name what the collection holds, such as “New Post”.
-
 - **The order is only changed by the tree**: Saving a page or folder keeps its place, whatever `sortOrder` comes with it, because an edit screen or draft can hold an old one. Code of your own that sets `sortOrder` with `payload.update` no longer has an effect. Use the endpoints of the tree, or set it when you create the page.
 - **`POST /page-tree/move`** takes `before` or `after`, the page or folder that the moved one goes next to (`{ type, id, collection }`), and puts it at the end without either. `newIndex` still works. It answers 409 when the neighbor is not in that folder anymore.
 
