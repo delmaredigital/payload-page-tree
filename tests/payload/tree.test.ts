@@ -65,13 +65,47 @@ describe('page tree on a real Payload', () => {
     expect(await read('pages', page)).toMatchObject({ folder: services, slug: 'legal/appeals' })
   })
 
-  it('keeps the last part of the URL of a page from before the plugin, instead of its title', async () => {
-    const folder = await add('folder', 'About')
-    const { id } = await payload.create({ overrideAccess: true, collection: 'posts' as never, data: { title: 'Contact' } as never }) as { id: number }
-    const { docs: [row] } = await payload.db.find({ collection: 'posts' as never, where: { id: { equals: id } } })
-    await payload.db.updateOne({ collection: 'posts' as never, id, data: { ...(row as object), slug: 'contact-us', pageSegment: null } as never })
-    expect((await api('POST', '/page-tree/move', { type: 'page', collection: 'posts', id: String(id), newParentId: folder, newIndex: 0, updateSlugs: true })).status).toBe(200)
-    expect(await read('posts', id)).toMatchObject({ slug: 'about/contact-us', pageSegment: 'contact-us', title: 'Contact' })
+  describe('a page from before the plugin, with a URL but without a part of its own', () => {
+    /** Such a page, in a folder it is then moved into. */
+    async function moveOld(site: Payload, http: typeof api, slug: string) {
+      const create = async (collection: string, data: object) => ((await site.create({ overrideAccess: true, collection: collection as never, data: data as never })) as { id: number }).id
+      const folder = await create('payload-folders', { name: 'About' })
+      const id = await create('posts', { title: 'Contact' })
+      await site.db.updateOne({ collection: 'posts' as never, id, data: { slug, pageSegment: null } })
+      const look = async () => {
+        const { slug, pageSegment, title } = (await site.findByID({ overrideAccess: true, collection: 'posts' as never, id })) as Record<string, any>
+        return { slug, pageSegment, title }
+      }
+      expect((await http('POST', '/page-tree/move', { type: 'page', collection: 'posts', id: String(id), newParentId: String(folder), updateSlugs: true })).status).toBe(200)
+      const save = () => site.update({ overrideAccess: true, collection: 'posts' as never, id, data: { title: 'Saved' } as never })
+      return { folder, look, save }
+    }
+
+    it('keeps the last part instead of getting one from its title', async () => {
+      const { look } = await moveOld(payload, api, 'contact-us')
+      expect(await look()).toEqual({ slug: 'about/contact-us', pageSegment: 'contact-us', title: 'Contact' })
+    })
+
+    it.each(['About.html', 'über-uns', 'Team'])('keeps it with the next saves too, when it would be stored in another way (%s)', async (part) => {
+      const { folder, look, save } = await moveOld(payload, api, part)
+      expect(await look()).toEqual({ slug: `about/${part}`, pageSegment: null, title: 'Contact' })
+      await save()
+      await save()
+      expect(await look()).toMatchObject({ slug: `about/${part}`, title: 'Saved' })
+      expect((await api('POST', `/page-tree/regenerate-slugs?folderId=${folder}`)).status).toBe(200)
+      expect((await look()).slug).toBe(`about/${part}`)
+    })
+
+    it("does not take the end that a site's own buildSlug added for a part of the page", async () => {
+      const config = await siteConfig({ plugin: { buildSlug: ({ folderPath, pageSegment }) => `${folderPath ? `${folderPath}/` : ''}${pageSegment}-1` } })
+      const site = await getPayload({ config, key: 'own-urls' })
+      const http = await client(config, site, 'own-urls')
+      const { folder, look, save } = await moveOld(site, http, 'contact-1')
+      expect((await look()).slug).toBe('about/contact-1')
+      await save()
+      expect((await http('POST', `/page-tree/regenerate-slugs?folderId=${folder}`)).status).toBe(200)
+      expect((await look()).slug).toBe('about/contact-1')
+    })
   })
 
   it('redirects every old address of a page, and only those', async () => {
