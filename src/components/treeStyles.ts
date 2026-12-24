@@ -31,7 +31,9 @@ a.page-tree__title:hover { text-decoration: underline; }
   .page-tree__url, .page-tree__wide, .page-tree__hints { display: none !important; }
   .page-tree__toolbar { gap: 8px; }
   .page-tree__toolbar > select { min-width: 0; flex: 1 1 90px; }
-  .page-tree__search { order: 1; flex-basis: 120px; }
+  .page-tree__toolbar > button { flex: 1 1 auto; justify-content: center; }
+  /* Wide enough to start the second row, with the order next to it */
+  .page-tree__search { order: 1; flex-basis: calc(100% - 160px); }
   .page-tree__toolbar > select.page-tree__sort { order: 2; flex: none; }
 }
 `.trim()
