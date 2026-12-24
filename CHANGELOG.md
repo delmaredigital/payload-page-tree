@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+**This version needs Payload 3.54.0 or later** (it was 3.40.0), or Payload 4 from 4.0.0-beta.15 as before. The order of pages and folders can only be kept from there on: before 3.50, restoring a version brought its old order back past every plugin, and before 3.54, SQL databases gave a page a new “last modified” date when only its place changed. If your site is on an older Payload, update Payload first, and then this plugin.
+
 Run `payload generate:importmap` after updating, for the previous URLs on a page's edit screen. Without it that list still works, but its rows are numbered as before. There is no migration, and your config stays as it is.
 
 ### Changed
@@ -13,17 +15,21 @@ Run `payload generate:importmap` after updating, for the previous URLs on a page
 - **Quieter rows**: Only drafts are marked. Folders no longer have a gray bar with a stripe. A folder lights up when you hold something over it to drop it in.
 - **New pages and folders get their name first**: “New Page” opens an empty row in the right folder. The page is created once you have typed its name, and its URL comes from that name; Escape creates nothing. Before, a page “New Page” with the URL `new-page` was there at once, and kept that URL when you renamed it.
 - **Folders stay open**: Creating, duplicating, and changing or restoring a URL reloaded the whole page, which closed every folder.
-- **Moves show the result**: The question whether to update the URL shows it before and after. It looks at the URLs the pages really have, so it says so when the pages of a folder have different ones, or when the new one depends on a folder you can't see. For a folder it counts the pages of every collection, because the update changes all of them; before, a folder with only posts in it moved without a question while the tree showed pages. If the URL would stay the same, there is no question. Sites with their own `buildSlug` only see the current one.
+- **Moves show the result**: The question whether to update the URL shows it before and after. It looks at the URLs the pages really have, and says so when the pages of a folder have different ones, when not all of them are in this list, or when the new one depends on a folder you can't see. For a folder it counts the pages of every collection, because the update changes all of them; before, a folder with only posts in it moved without a question while the tree showed pages. If the URL would stay the same, there is no question. Sites with their own `buildSlug` only see the current one.
 - **Safer deletes**: Deleting a folder counts the pages of every collection in it, not only of the one on screen, because all of them are deleted. The focus starts on Cancel, so Enter alone deletes nothing.
 - **On the edit screen of a page**: “Page Segment” is now called “Last Part of the URL” and comes right after the slug it belongs to, and “Slug History” is called “Previous URLs” and shows each one without opening it. The fields, their names and their data are the same.
 - **In the navigation**: The link is called “Page Tree”, like the screen it opens, and stands by itself unless you set `adminView.navLabel`.
 - **Plainer words**: Messages and labels say “URL” instead of “slug”, “segment” or “cascade”, and buttons name what the collection holds, such as “New Post”.
 
+- **The order is only changed by the tree**: Saving a page or folder keeps its place, whatever `sortOrder` comes with it, because an edit screen or draft can hold an old one. Code of your own that sets `sortOrder` with `payload.update` no longer has an effect. Use the endpoints of the tree, or set it when you create the page.
+- **`POST /page-tree/move`** takes `before` or `after`, the page or folder that the moved one goes next to (`{ type, id, collection }`), and puts it at the end without either. `newIndex` still works. It answers 409 when the neighbor is not in that folder anymore.
+
 ### Fixed
 
+- **Dragging into an order**: Pages and folders often went to another place than where you dropped them, or back to the old one after a reload, when you published a draft, saved an edit screen that was already open, or restored a version. They now stay where you put them, between pages and folders alike. Pages of other collections in the same folder, and those you can't see, keep their place too. Moving one page doesn't touch the others: no new versions, no new dates.
 - **Keyboard shortcuts**: After a click or the arrow keys, F2 and Delete did nothing, and Enter renamed a page instead of opening it. They now do what the line below the tree says. Shift+F10 opens the menu, which works with the arrow keys and Escape.
 - **Narrow screens**: Long titles are shortened instead of pushing the rest of the row off the screen, and dialogs fit on a phone.
-- **Pages from before this plugin**: A page that had a URL but no part of its own got one from its title when it was moved with “Update URL”, such as `/about/contact` for `/contact-us`. It now keeps the last part of its URL.
+- **Pages from before this plugin**: A page that had a URL but no part of its own got one from its title when it was moved with “Update URL”, such as `/about/contact` for `/contact-us`. It now keeps the last part of its URL, also when that has letters or dots that a new URL would not get, such as `About.html`.
 - **Search**: A space after the words hid every result. A search that finds nothing says so instead of showing an empty box.
 - **Edit URL** shows the URL before and after. For a page that kept its URL when it was moved, pressing Enter without a change gave it a new one; now only the Save button does. The dialog also no longer changes size while it looks up a folder's pages.
 - **Renaming**: Switching to another window while you typed a name saved the half of it. The row now waits until you are back.
