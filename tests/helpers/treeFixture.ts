@@ -113,6 +113,10 @@ export function treeFixture(customFields = false) {
   const duplicate = vi.fn(async () => ({ id: 'copy' }))
   let snapshot: typeof rows | undefined
   const db = {
+    find: vi.fn(async (opts: any) => {
+      const docs = (rows[opts.collection] || []).filter(row => !row.deletedAt && matches(row, opts.where))
+      return { docs, totalDocs: docs.length }
+    }),
     findOne: vi.fn(async ({ collection, where }: any) => rows[collection].find(row => String(row.id) === String(where.id.equals)) ?? null),
     updateOne: vi.fn(async ({ collection, id, data }: any) => { Object.assign(rows[collection].find(row => row.id === id)!, data) }),
     beginTransaction: vi.fn(async () => { snapshot = structuredClone(rows); return 'delete-txn' }),
@@ -124,7 +128,8 @@ export function treeFixture(customFields = false) {
       }
     }),
   }
-  const payload = { db, find, findByID, update, create, delete: remove, duplicate,
+  const count = vi.fn(async (opts: any) => ({ totalDocs: (await find(opts)).totalDocs }))
+  const payload = { db, find, findByID, count, update, create, delete: remove, duplicate,
     collections: { pages: { config: { trash: false } }, posts: { config: { trash: false } },
       'payload-folders': { config: { trash: false } } } }
   const req = { payload, user: { id: 'reader' } } as unknown as PayloadRequest
