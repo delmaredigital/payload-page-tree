@@ -4,7 +4,6 @@ import type { AdminViewProps, Locale, VisibleEntities } from 'payload'
 import type { FolderDocument, PageDocument } from '../types.js'
 import { SetStepNav } from '@payloadcms/ui'
 import { PageTreeClient } from './PageTreeClient.js'
-import { getVisibleEntities } from '@payloadcms/ui/shared'
 import { buildTreeStructure } from '../utils/buildTree.js'
 import { redirect } from 'next/navigation.js'
 
@@ -36,7 +35,7 @@ export async function renderPageTreeView(
   DefaultTemplate: AdminTemplate,
 ) {
   // Get payload instance from initPageResult
-  const { req } = initPageResult
+  const { req, visibleEntities } = initPageResult
   const { payload } = req
 
   // Get admin route from config
@@ -130,9 +129,6 @@ export async function renderPageTreeView(
     return labels.singular && labels.plural ? [[slug, labels as { singular: string; plural: string }]] : []
   }))
 
-  // Get visible entities for the sidebar navigation
-  const visibleEntities = getVisibleEntities({ req })
-
   // Detect if Puck visual editor is installed by checking for puckData field
   // We check the currently selected collection
   // Check both top-level fields and flattenedFields (handles SEO plugin tabbedUI wrapping)
@@ -155,7 +151,8 @@ export async function renderPageTreeView(
       req={req}
       searchParams={searchParams}
       user={req.user ?? undefined}
-      visibleEntities={visibleEntities}
+      // A copy, as Payload does itself: React does not let the template change the object it gets
+      visibleEntities={{ collections: visibleEntities?.collections, globals: visibleEntities?.globals }}
     >
       <div
         style={{
