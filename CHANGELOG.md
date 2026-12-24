@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.5.1] - 2026-12-24
+
+### Fixed
+
+- **A page dropped on another page could end up in an unrelated folder**: The tree took every page for a folder you can drop into. Dropping a page or folder on the middle of a page, or just below one after Expand All, sent that page's number as if it were a folder's. If a folder with that number existed, the page was moved into it without a word; if not, the answer was “Folder not found”. On MongoDB, and with UUIDs, only the second could happen, because there a page and a folder never share an ID. A page is no longer a place to drop into, and the `move` endpoint refuses one that is sent as the parent. If a page is missing from its folder, search for its title in the tree and move it back; its address did not change if you chose “Keep existing URL”.
+- **Old addresses after a move**: After “Update URL”, the tree showed the old address until you reloaded the page, and “Copy Slug” and “View on Site” used it. The tree now gets the new addresses from the server, and stays open where it was.
+- **Number of pages in a folder**: A folder only counted the pages directly in it, until you moved something. It now counts those in its subfolders too, from the start.
+- **Preview of a folder's address**: “Edit URL” on a folder inside another folder left out the folders above it, such as `/services` for `/about/services`. Only the preview was wrong, not the addresses it saved.
+- **“Regenerate URLs” asks first**: It changed the address of every page in the folder at once, on the first click. It now says how many pages that concerns and waits for a yes.
+
 ## [0.5.0] - 2026-12-23
 
 ### Added
