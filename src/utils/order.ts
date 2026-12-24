@@ -1,9 +1,9 @@
-import { commitTransaction, initTransaction, killTransaction } from 'payload'
 import type { CollectionBeforeChangeHook, CollectionSlug, PayloadRequest, TypedLocale, Where } from 'payload'
 import type { TreeItemRef } from '../types.js'
 import { compareInLevel } from './buildTree.js'
-import { holdRow, takeTurn } from './holdPage.js'
+import { holdNumbers, holdRow } from './holdPage.js'
 import { trustedRead, userRead } from './readAccess.js'
+import { InUse, inTurn, isBusy, together, whenFree } from './turns.js'
 import { writeOrder } from './writeOrder.js'
 
 /** The distance between two neighbors when a folder is numbered: room for ten moves into the same gap. */
@@ -147,84 +147,113 @@ async function findAtIndex(req: PayloadRequest, { collections, folderSlug }: Lev
   return level.filter(({ collection, id }) => visible.has(`${collection} ${id}`)).slice(Math.max(0, index)).find((item) => !isSame(item, moved))
 }
 
-/**
- * The number that puts a page or folder in its place. Usually there is room between its neighbors.
- * If not, the whole folder gets new numbers: call `makeRoom` once the move itself was allowed and saved.
- */
-export async function findOrder(
-  req: PayloadRequest,
-  options: LevelOptions,
-  moved: Moved,
-  parentId: string | number | null,
-  place: Place,
-  locale?: string,
-): Promise<{ sortOrder: number; makeRoom: () => Promise<void> }> {
-  await takeTurn(req, options.folderSlug, parentId)
+/** What a move is based on: the folder as it was read, and the number for the moved one. */
+interface Plan {
+  level: Item[]
+  /** `undefined` when there is no room at that place. */
+  sortOrder: number | undefined
+}
+
+/** Find the number that puts a page or folder in its place. Outside a transaction, because it can run hooks of the site. */
+async function planMove(req: PayloadRequest, options: LevelOptions, moved: Moved, parentId: string | number | null, place: Place, locale?: string): Promise<Plan> {
   let level = await readLevel(req, options, parentId)
-  let isSorted = new Set(level.map(kindOf)).size === level.length
-  const sort = async () => {
-    if (!isSorted) level = await sortByName(req, options, level, parentId, locale)
-    isSorted = true
-  }
+  const isSorted = new Set(level.map(kindOf)).size === level.length
 
   const neighbor = place.before ?? place.after
   const ref = neighbor && { collection: neighbor.type === 'folder' ? options.folderSlug : neighbor.collection!, id: neighbor.id }
   const found = ref && level.find((item) => isSame(item, ref) && !isSame(item, moved))
   if (ref && (!found || !(await isVisible(req, found)))) throw new FolderChanged()
   // Among items with the same number, the names say which ones are in front of it
-  if (place.index !== undefined || (found && level.some((item) => item !== found && kindOf(item) === kindOf(found)))) await sort()
-
-  /** Its place among the others, and the number for it if there is room. */
-  const findRoom = async () => {
-    const others = level.filter((item) => !isSame(item, moved))
-    let next: Item | undefined
-    if (found) next = others[others.findIndex((item) => isSame(item, found)) + (place.before ? 0 : 1)]
-    else if (place.index !== undefined) next = await findAtIndex(req, options, level, moved, parentId, place.index)
-    const at = next ? others.indexOf(next) : others.length
-    // New pages have 0, so everything else stays above that
-    const low = others[at - 1]?.sortOrder ?? 0
-    const between = next ? Math.floor((low + next.sortOrder) / 2) : Math.floor(low) + STEP
-    return { others, at, sortOrder: between > low && (!next || between < next.sortOrder) ? between : undefined }
+  if (!isSorted && (place.index !== undefined || (found && level.some((item) => item !== found && kindOf(item) === kindOf(found))))) {
+    level = await sortByName(req, options, level, parentId, locale)
   }
-  const room = await findRoom()
-  if (room.sortOrder !== undefined) return { sortOrder: room.sortOrder, makeRoom: async () => {} }
 
-  await sort()
-  const { others, at } = await findRoom()
-  return {
-    sortOrder: (at + 1) * STEP,
-    makeRoom: async () => {
-      for (const collection of [options.folderSlug, ...options.collections]) {
-        const numbers = new Map<string | number, number>()
-        for (const [index, item] of others.entries()) {
-          const sortOrder = (index < at ? index + 1 : index + 2) * STEP
-          if (item.collection === collection && item.sortOrder !== sortOrder) numbers.set(item.id, sortOrder)
-        }
-        await writeOrder(req, collection, parentId, numbers)
-      }
-    },
-  }
+  const others = level.filter((item) => !isSame(item, moved))
+  let next: Item | undefined
+  if (found) next = others[others.findIndex((item) => isSame(item, found)) + (place.before ? 0 : 1)]
+  else if (place.index !== undefined) next = await findAtIndex(req, options, level, moved, parentId, place.index)
+  const at = next ? others.indexOf(next) : others.length
+  // New pages have 0, so everything else stays above that
+  const low = others[at - 1]?.sortOrder ?? 0
+  const between = next ? Math.floor((low + next.sortOrder) / 2) : Math.floor(low) + STEP
+  return { level, sortOrder: between > low && (!next || between < next.sortOrder) ? between : undefined }
 }
 
-/** The last move on each site whose database has no transactions. */
-const lastMove = new WeakMap<object, Promise<unknown>>()
+/** Whether the folder still holds the same, with the same numbers. The names can not change where something goes any more. */
+async function isAsRead(req: PayloadRequest, options: LevelOptions, parentId: string | number | null, { level }: Plan): Promise<boolean> {
+  const list = (items: Item[]) => items.map(({ collection, id, sortOrder }) => `${collection} ${id} ${sortOrder}`).sort().join('\n')
+  return list(await readLevel(req, options, parentId)) === list(level)
+}
 
-/** All of a move or none of it. Without transactions, moves at least wait for each other. */
-export async function moveTogether<T>(req: PayloadRequest, move: () => Promise<T>): Promise<T> {
-  const ownsTransaction = await initTransaction(req)
-  // Without transaction support Payload can leave an empty ID behind.
-  if (!(await req.transactionID)) {
-    delete req.transactionID
-    const turn = (lastMove.get(req.payload) ?? Promise.resolve()).then(move)
-    lastMove.set(req.payload, turn.catch(() => {}))
-    return turn
-  }
-  try {
-    const result = await move()
-    if (ownsTransaction) await commitTransaction(req)
-    return result
-  } catch (error) {
-    if (ownsTransaction) await killTransaction(req)
-    throw error
-  }
+/**
+ * Give everything in a folder a number with room around it, and leave the order as it is. In a short transaction
+ * of its own, in which nothing of the site runs. If the move that needed it is refused later, this did no harm.
+ */
+async function makeRoom(req: PayloadRequest, options: LevelOptions, parentId: string | number | null, plan: Plan, locale?: string): Promise<void> {
+  const level = await sortByName(req, options, plan.level, parentId, locale)
+  // Never a lower number than before, so that what is written from the end on is in order at any moment
+  const start = Math.max(0, ...level.map(({ sortOrder }, index) => Math.ceil(sortOrder) - (index + 1) * STEP))
+  const items = level
+    .map(({ collection, id, sortOrder }, index) => ({ collection, id, from: sortOrder, to: start + (index + 1) * STEP }))
+    .filter(({ from, to }) => from !== to)
+    .reverse()
+  await whenFree(async () => {
+    try {
+      await together(req, async () => {
+        await holdNumbers(req, options.folderSlug, parentId, 'to change them')
+        if (!(await isAsRead(req, options, parentId, plan))) return
+        if (req.transactionID) {
+          for (const collection of [options.folderSlug, ...options.collections]) {
+            await writeOrder(req, collection, parentId, items.filter((item) => item.collection === collection))
+          }
+          return
+        }
+        // Without a transaction it can stop halfway, so from the end on, also across collections
+        for (let from = 0, to = 0; from < items.length; from = to) {
+          while (items[to]?.collection === items[from].collection) to++
+          await writeOrder(req, items[from].collection, parentId, items.slice(from, to))
+        }
+      })
+    } catch (error) {
+      // Nothing of the site has run, so it can simply be tried again
+      throw isBusy(error) ? new InUse() : error
+    }
+  })
+}
+
+/** How often to begin again when the folder was changed since it was read. */
+const ROUNDS = 8
+
+/**
+ * Save a move with the number that puts it in its place. Usually there is room between its neighbors. If not, the
+ * folder is numbered first, and then the move begins again. `check` must refuse someone who may not change the moved one.
+ */
+export async function saveInPlace(
+  req: PayloadRequest,
+  options: LevelOptions,
+  moved: Moved,
+  parentId: string | number | null,
+  place: Place,
+  locale: string | undefined,
+  { check, save }: { check: () => Promise<void>; save: (sortOrder: number) => Promise<void> },
+): Promise<void> {
+  await inTurn(req.payload, String(parentId ?? 'top level'), async () => {
+    for (let round = 0; round < ROUNDS; round++) {
+      const plan = await planMove(req, options, moved, parentId, place, locale)
+      const { sortOrder } = plan
+      if (sortOrder === undefined) {
+        await check()
+        await makeRoom(req, options, parentId, plan, locale)
+        continue
+      }
+      const isSaved = await whenFree(() => together(req, async () => {
+        await holdNumbers(req, options.folderSlug, parentId, 'as they are')
+        if (!(await isAsRead(req, options, parentId, plan))) return false
+        await save(sortOrder)
+        return true
+      }))
+      if (isSaved) return
+    }
+    throw new InUse()
+  })
 }

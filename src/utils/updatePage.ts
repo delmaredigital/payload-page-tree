@@ -24,8 +24,6 @@ interface PageUpdate {
   data: Data | ((base: 'live' | 'newest') => Promise<Data>)
   context?: Data
   trash?: boolean
-  /** When this was asked for, if the request has already waited for something. */
-  asked?: number
   /** Whose rights apply: `userRead(req)`, or `cascadeAccess(req)` for the pages of a changed folder. */
   access: { req?: PayloadRequest; overrideAccess: boolean }
 }
@@ -52,7 +50,7 @@ function hasNewerDraft(live: Status, newest: Status): boolean {
  * and take it offline. There the change is saved twice: to the live page, which
  * stays published, and to the draft, which stays the newest version.
  */
-export async function updatePage(req: PayloadRequest, { collection: slug, id, data, context, trash, access, asked = Date.now() }: PageUpdate): Promise<void> {
+export async function updatePage(req: PayloadRequest, { collection: slug, id, data, context, trash, access }: PageUpdate): Promise<void> {
   const { db } = req.payload
   const collection = slug as CollectionSlug
   const config = req.payload.collections[slug]?.config
@@ -112,6 +110,7 @@ export async function updatePage(req: PayloadRequest, { collection: slug, id, da
   const findLive = () => db.findOne<Version['version'] & TypeWithID>({ collection, req, where: { id: { equals: id } } })
 
   try {
+    const asked = Date.now()
     // Changes to one page take turns: a second one waits here until the first is
     // saved. Without a transaction there is nothing to hold the page with.
     if (inTransaction) await holdPage(req, slug, id)

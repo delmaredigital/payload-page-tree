@@ -92,9 +92,9 @@ it.each(['newsItems', 'plain', folders])('changes only the numbers of the live r
   if (!(await req.transactionID)) delete req.transactionID
   expect(Boolean(req.transactionID)).toBe(hasTransactions)
   // One of them went to another folder meanwhile. MongoDB finds that out by itself, when it was changed since this transaction began.
-  const numbers = new Map([[live, 1024], [second, 2048], [draft, 4096], ...(databaseName === 'MongoDB' ? [] : [[gone, 9999] as [any, number]])])
+  const items = [[live, 3, 1024], [second, 3, 2048], [draft, 3, 4096], ...(databaseName === 'MongoDB' ? [] : [[gone, 3, 9999]])].map(([id, from, to]) => ({ id, from, to }))
   try {
-    await writeOrder(req, collection, parent.id, numbers)
+    await writeOrder(req, collection, parent.id, items)
     if (owns && req.transactionID) await commitTransaction(req)
   } catch (error) {
     await killTransaction(req)
@@ -118,7 +118,7 @@ it('still numbers the live rows on an adapter it does not know', async () => {
   const req = { payload, context: {} } as PayloadRequest
   const unknown = { name: 'other', updateOne: updateOne.bind(payload.db) }
   const before = await everything()
-  await writeOrder({ ...req, payload: { collections: payload.collections, db: unknown } } as never, 'newsItems', parent.id, new Map([[page.id, 512]]))
+  await writeOrder({ ...req, payload: { collections: payload.collections, db: unknown } } as never, 'newsItems', parent.id, [{ id: page.id, from: 0, to: 512 }])
   const after = await everything()
   const [was, is] = [takeNumbers(before), takeNumbers(after)]
   expect(after).toEqual(before)
@@ -136,7 +136,7 @@ it('takes any text for an ID', async () => {
     await payload.db.createVersion({ autosave: false, collectionSlug: 'named' as never, createdAt: now, parent: id, updatedAt: now, versionData: data as never } as never)
   }
   const before = await everything()
-  await writeOrder({ payload, context: {} } as never, 'named', parent.id, new Map(ids.map((id, index) => [id, (index + 1) * 1024])))
+  await writeOrder({ payload, context: {} } as never, 'named', parent.id, ids.map((id, index) => ({ id, from: 0, to: (index + 1) * 1024 })))
   const after = await everything()
   takeNumbers(before)
   const numbers = Object.values(takeNumbers(after)).filter(Boolean)

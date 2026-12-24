@@ -130,8 +130,7 @@ export function treeFixture(customFields = false) {
   }
   const count = vi.fn(async (opts: any) => ({ totalDocs: (await find(opts)).totalDocs }))
   const payload = { db, find, findByID, count, update, create, delete: remove, duplicate,
-    collections: { pages: { config: { trash: false } }, posts: { config: { trash: false } },
-      'payload-folders': { config: { trash: false } } } }
+    collections: Object.fromEntries(['pages', 'posts', 'payload-folders'].map(slug => [slug, { config: { trash: false, access: { update: () => true } } }])) }
   const req = { payload, user: { id: 'reader' } } as unknown as PayloadRequest
   async function call(path: string, body?: Record<string, unknown>, query = '') {
     req.url = `http://localhost/api/page-tree/${path}${query ? `?${query}` : ''}`

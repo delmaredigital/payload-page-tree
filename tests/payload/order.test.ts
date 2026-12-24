@@ -107,8 +107,8 @@ describe('the order in a folder', () => {
     expect(await orders()).toEqual([1024, 1026, 1025])
     const before = await row('stories', items.a.id)
     await ok(move(items.b, parent, { before: items.c }))
-    // a already had its number, so nothing was written to it
-    expect(await orders()).toEqual([1024, 2048, 3072])
+    // The folder got numbers, and then b went halfway. a already had its number, so nothing was written to it.
+    expect(await orders()).toEqual([1024, 1536, 2048])
     expect(await row('stories', items.a.id)).toEqual(before)
   })
 
@@ -164,7 +164,7 @@ describe('the order in a folder', () => {
     const before = await look()
     await ok(move({ type: 'page', collection: 'stories', id: moved }, parent, { after: { type: 'folder', id: inner } }))
     expect(await namesIn(parent)).toEqual(['inner', 'z', 'a', 'b', 'c', 'n'])
-    expect(await Promise.all(around.map(async ([collection, id]) => (await row(collection, id)).sortOrder))).toEqual([3072, 4096, 5120, 1024, 6144])
+    expect(await Promise.all(around.map(async ([collection, id]) => (await row(collection, id)).sortOrder))).toEqual([2048, 3072, 4096, 1024, 5120])
     expect(await look()).toEqual(before)
   })
 })

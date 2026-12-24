@@ -14,8 +14,10 @@ process.env.PAYLOAD_FORCE_DRIZZLE_PUSH = 'true'
 export const hasTransactions = Boolean(process.env.POSTGRES_URL || process.env.MONGODB_URL?.includes('replicaSet='))
 export const databaseName = process.env.POSTGRES_URL ? 'Postgres' : process.env.MONGODB_URL ? 'MongoDB' : 'SQLite'
 
-export async function testDatabase(): Promise<Config['db']> {
-  const name = `test_${randomUUID().replaceAll('-', '')}`
+export const newName = () => `test_${randomUUID().replaceAll('-', '')}`
+
+/** `name`: for a second site on the same database. `connections`: how many Postgres may have at once. */
+export async function testDatabase({ name = newName(), connections }: { name?: string; connections?: number } = {}): Promise<Config['db']> {
   const mongo = process.env.MONGODB_URL
   if (mongo) {
     const { mongooseAdapter } = await import('@payloadcms/db-mongodb')
@@ -41,5 +43,5 @@ export async function testDatabase(): Promise<Config['db']> {
   if (!server) return sqliteAdapter({ client: { url: ':memory:' } })
   const { postgresAdapter } = await import('@payloadcms/db-postgres')
   // The adapter creates the database.
-  return postgresAdapter({ pool: { connectionString: `${server}/${name}` } })
+  return postgresAdapter({ pool: { connectionString: `${server}/${name}`, ...(connections ? { max: connections } : {}) } })
 }

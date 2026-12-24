@@ -6,7 +6,8 @@ import { trustedRead, userRead } from '../utils/readAccess.js'
 import { slugify } from '../utils/getFolderPath.js'
 import { getRedirectMap } from '../utils/redirectMap.js'
 import { updatePage } from '../utils/updatePage.js'
-import { findOrder, FolderChanged, moveTogether, orderContext } from '../utils/order.js'
+import { FolderChanged, orderContext, saveInPlace } from '../utils/order.js'
+import { isBusy } from '../utils/turns.js'
 import { namedLanguage } from '../utils/namedLanguage.js'
 import {
   findAvailableSegment,
@@ -76,14 +77,6 @@ function operationErrorStatus(error: unknown): number {
   return status === 403 || status === 404 ? status : 500
 }
 
-/** Postgres stops one of two changes that wait for each other, SQLite one that waits too long, and MongoDB the second to change a document. */
-function isBusy(error: unknown): boolean {
-  for (let cause = error; typeof cause === 'object' && cause !== null; cause = (cause as { cause?: unknown }).cause) {
-    if (/^(40P01|40001|55P03|SQLITE_BUSY.*|112|251)$/.test(String((cause as { code?: unknown }).code))) return true
-  }
-  return false
-}
-
 /**
  * MongoDB ends a transaction after a minute, or when it no longer fits in memory. The next write
  * then fails with the same code as after another change, so only the time tells them apart.
@@ -148,6 +141,18 @@ async function updateReadableTarget(update: () => Promise<unknown>) {
 }
 
 /**
+ * Refuse someone who may not change this document, as the update itself does. For a write that has to come before
+ * the update, so that nobody can cause one without the right to the other.
+ */
+async function requireUpdate(req: PayloadRequest, { collection, id }: { collection: string; id: string | number }, data: Record<string, unknown>) {
+  const allowed = await req.payload.collections[collection as CollectionSlug].config.access.update({ id, data, req })
+  const where = { and: [{ id: { equals: id } }, ...(typeof allowed === 'object' ? [allowed] : [])] }
+  if (!allowed || !(await req.payload.count({ collection: collection as CollectionSlug, where, ...trustedRead(req) })).totalDocs) {
+    throw Object.assign(new Error('Update denied'), { status: 403 })
+  }
+}
+
+/**
  * Move a page or folder to a new parent and/or position, `before` or `after` one that is there
  *
  * When moving folders, accepts optional `updateSlugs` parameter:
@@ -191,28 +196,29 @@ export function createMoveHandler(options: TreeEndpointOptions): PayloadHandler 
       if (type === 'folder') await requireReadableTarget(req, folderSlug, id)
       const parent = newParentId ? await requireReadableFolder(req, folderSlug, newParentId) : null
 
-      await moveTogether(req, async () => {
-        const place = { before, after, index: typeof newIndex === 'number' ? newIndex : undefined }
-        const { localization } = req.payload.config ?? {}
-        const shown = localization && localization.localeCodes.includes(locale as string) ? locale : undefined
-        const { sortOrder, makeRoom } = await findOrder(req, options, { collection, id }, parent?.id ?? null, place, shown)
-        const data = { folder: newParentId || null, sortOrder }
-        const context = { updateSlugs, slugChangeReason: 'move', ...orderContext(collection, id) }
-        if (type === 'folder') {
-          const language = await namedLanguage(req, folderSlug, id, 'name')
-          await updateReadableTarget(() => req.payload.update({
-            collection: folderSlug as CollectionSlug,
-            id,
-            data,
-            context,
-            ...language,
-            ...userRead(req),
-          }))
-        } else {
-          await updateReadableTarget(() => updatePage(req, { collection, id, data, context, access: userRead(req), asked: startedAt }))
-        }
-        // Only now: the user may change the page, so its neighbors may make room for it
-        await makeRoom()
+      const place = { before, after, index: typeof newIndex === 'number' ? newIndex : undefined }
+      const { localization } = req.payload.config ?? {}
+      const shown = localization && localization.localeCodes.includes(locale as string) ? locale : undefined
+      const target = { collection, id }
+      await saveInPlace(req, options, target, parent?.id ?? null, place, shown, {
+        check: () => requireUpdate(req, target, { folder: newParentId || null }),
+        save: async (sortOrder) => {
+          const data = { folder: newParentId || null, sortOrder }
+          const context = { updateSlugs, slugChangeReason: 'move', ...orderContext(collection, id) }
+          if (type === 'folder') {
+            const language = await namedLanguage(req, folderSlug, id, 'name')
+            await updateReadableTarget(() => req.payload.update({
+              collection: folderSlug as CollectionSlug,
+              id,
+              data,
+              context,
+              ...language,
+              ...userRead(req),
+            }))
+          } else {
+            await updateReadableTarget(() => updatePage(req, { collection, id, data, context, access: userRead(req) }))
+          }
+        },
       })
 
       return Response.json({ success: true })

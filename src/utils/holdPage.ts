@@ -1,5 +1,6 @@
 import type { PayloadRequest } from 'payload'
 import { sessionOf, tableOf, type SqlDatabase } from './tables.js'
+import { InUse } from './turns.js'
 
 /** Collections whose table was not found, to say so only once. */
 const warned = new Set<string>()
@@ -38,13 +39,17 @@ async function lock(req: PayloadRequest, collection: string, id: string | number
 }
 
 /**
- * Moves into one folder take turns, until the transaction of this request ends. The lock is on a name, not on
- * rows, so nobody else ever waits for it: not a save, nor a hook of the site.
+ * Keep the numbers in a folder as they are until the transaction of this request ends, or be the only one who may
+ * change them. Any number of moves can go into one folder at once: each only gives itself a number. But while they
+ * do, nobody may number the folder, and the other way around, or a page would get a number that no longer fits.
+ * The lock is on a name, not on rows, so nothing else ever waits for it, and it does not wait itself.
  */
-export async function takeTurn(req: PayloadRequest, folderSlug: string, parentId: string | number | null): Promise<void> {
+export async function holdNumbers(req: PayloadRequest, folderSlug: string, parentId: string | number | null, how: 'as they are' | 'to change them'): Promise<void> {
   const db = req.payload.db as unknown as SqlDatabase
   const session = db.name === 'postgres' ? await sessionOf(req) : undefined
   const table = tableOf(db, folderSlug)
   if (!db.execute || !session || !table) return
-  await db.execute({ db: session, raw: `select pg_advisory_xact_lock(hashtext('payload-page-tree'), hashtext(${table.quote(`${table.from} ${parentId ?? 'top level'}`)}))` })
+  const lock = how === 'as they are' ? 'pg_try_advisory_xact_lock_shared' : 'pg_try_advisory_xact_lock'
+  const { rows } = await db.execute({ db: session, raw: `select ${lock}(hashtext('payload-page-tree'), hashtext(${table.quote(`${table.from} ${parentId ?? 'top level'}`)})) as held` })
+  if (!rows?.[0]?.held) throw new InUse()
 }

@@ -82,8 +82,7 @@ describe('a site with hooks of its own', () => {
     expect((await read(parent)).map(({ id }) => id)).toEqual([third, first, second])
   })
 
-  // The hook's own save is a transaction of its own. MongoDB refuses a move that changes what was saved meanwhile.
-  it.skipIf(databaseName === 'MongoDB' && hasTransactions)('can save a page next to the moved one without the request', async () => {
+  it('can save a page next to the moved one without the request', async () => {
     const { parent, ids } = await level(['a', 'b', 'c'])
     let saving = false
     site.afterSave = async ({ id }) => {
@@ -97,6 +96,29 @@ describe('a site with hooks of its own', () => {
     expect((await read(parent))[1].intro).toBe('From a hook')
   }, 20_000)
 })
+
+it('changes nothing when the folder can not be numbered, and does it the next time', async () => {
+  const { parent, ids } = await level(['a', 'b', 'c'])
+  const other = await level(['x'])
+  const db = payload.db as any
+  const [target, name] = databaseName === 'MongoDB' ? [db.collections[stories], 'bulkWrite'] : [db, 'execute']
+  const before = Object.getOwnPropertyDescriptor(target, name)
+  const original = target[name]
+  // As when another process writes at that moment
+  target[name] = function (this: unknown, args: Doc) {
+    if (databaseName === 'MongoDB' || args.raw?.startsWith('update')) throw Object.assign(new Error('In use'), { code: databaseName === 'MongoDB' ? 112 : 'SQLITE_BUSY' })
+    return original.call(this, args)
+  }
+  try {
+    expect(await move(other.ids.x, parent, ids.b)).toEqual(busy)
+  } finally {
+    if (before) Object.defineProperty(target, name, before)
+    else delete target[name]
+  }
+  expect([await titles(parent), await titles(other.parent)]).toEqual([['a', 'b', 'c'], ['x']])
+  expect((await move(other.ids.x, parent, ids.b)).status).toBe(200)
+  expect(await titles(parent)).toEqual(['a', 'x', 'b', 'c'])
+}, 30_000)
 
 describe('drafts and copies', () => {
   it('have the order too, once the folder was numbered', async () => {
