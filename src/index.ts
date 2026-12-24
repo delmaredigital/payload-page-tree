@@ -1,5 +1,6 @@
 import type { Config, CollectionConfig, Field, TextField, NumberField, ArrayField, PayloadHandler } from 'payload'
 import type { PageTreePluginConfig } from './types.js'
+import { createKeepOrderHook } from './utils/order.js'
 import { createBuildSlugHook } from './hooks/buildSlugFromFolder.js'
 import { createCascadeSlugPreflightHook, createCascadeSlugUpdatesHook } from './hooks/cascadeSlugUpdates.js'
 import { configureFolders, FOLDER_FIELD, foldersAreCollections, refuseAnotherPayload, withFolderField } from './folders.js'
@@ -156,6 +157,7 @@ export function pageTreePlugin(pluginOptions: PageTreePluginConfig = {}) {
               segmentFieldName,
               folderFieldName,
             })] : []),
+            ...(shouldAddHooks ? [createKeepOrderHook(folderSlug)] : []),
           ],
           afterChange: [
             ...(collection.hooks?.afterChange || []),
@@ -294,7 +296,7 @@ export function pageTreePlugin(pluginOptions: PageTreePluginConfig = {}) {
 
           updatedCollection.hooks = {
             ...updatedCollection.hooks,
-            beforeChange: [...(updatedCollection.hooks?.beforeChange || []), buildSlugHook],
+            beforeChange: [...(updatedCollection.hooks?.beforeChange || []), buildSlugHook, createKeepOrderHook(collection.slug)],
           }
         }
 

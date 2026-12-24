@@ -113,6 +113,8 @@ export function treeFixture(customFields = false) {
   const duplicate = vi.fn(async () => ({ id: 'copy' }))
   let snapshot: typeof rows | undefined
   const db = {
+    findOne: vi.fn(async ({ collection, where }: any) => rows[collection].find(row => String(row.id) === String(where.id.equals)) ?? null),
+    updateOne: vi.fn(async ({ collection, id, data }: any) => { Object.assign(rows[collection].find(row => row.id === id)!, data) }),
     beginTransaction: vi.fn(async () => { snapshot = structuredClone(rows); return 'delete-txn' }),
     commitTransaction: vi.fn(async (_id: unknown) => { snapshot = undefined }),
     rollbackTransaction: vi.fn(async (_id: unknown) => {

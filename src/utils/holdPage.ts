@@ -28,11 +28,23 @@ const quoteValue = (value: string) => `${value.includes('\\') ? 'E' : ''}'${valu
  * it, change it or add a version to it wait; they can still read it.
  *
  * Only Postgres needs this. SQLite lets one transaction write at a time, and MongoDB
- * refuses the second of two transactions that change one document. The row is locked
- * and not written: before Payload 3.48 an update of one column emptied every array
- * and block field of the page.
+ * refuses the second of two transactions that change one document.
  */
 export async function holdPage(req: PayloadRequest, collection: string, id: string | number): Promise<void> {
+  await lock(req, collection, `"id" = ${quoteValue(String(id))} for update`)
+}
+
+/**
+ * Hold several documents, always in the same order, so that two requests never wait for each other in
+ * a circle. Unlike `holdPage` this lets others add a version of one of them, or a page to one of these
+ * folders: a save that holds one page and then does so would otherwise be part of such a circle.
+ */
+export async function holdInOrder(req: PayloadRequest, collection: string, ids: (string | number)[]): Promise<void> {
+  if (ids.length === 0) return
+  await lock(req, collection, `"id" in (${ids.map((id) => quoteValue(String(id))).join(', ')}) order by "id" for no key update`)
+}
+
+async function lock(req: PayloadRequest, collection: string, rows: string): Promise<void> {
   const db = req.payload.db as unknown as Postgres
   if (db.name !== 'postgres') return
   const session = db.sessions?.[(await req.transactionID)!]
@@ -47,5 +59,5 @@ export async function holdPage(req: PayloadRequest, collection: string, id: stri
     return
   }
   const from = [db.schemaName, table].filter((name) => name !== undefined).map((name) => quoteName(name!)).join('.')
-  await db.execute({ db: session.db, raw: `select 1 from ${from} where "id" = ${quoteValue(String(id))} for update` })
+  await db.execute({ db: session.db, raw: `select 1 from ${from} where ${rows}` })
 }

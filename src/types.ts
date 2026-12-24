@@ -236,7 +236,21 @@ export interface MovePayload {
   newParentId: string | null
   /** What `newParentId` is the ID of. Only a folder can be a parent; omitted for legacy callers. */
   newParentType?: 'folder'
-  newIndex: number
+  /** The neighbor it goes in front of or behind. Without one it goes to the end. */
+  before?: TreeItemRef
+  after?: TreeItemRef
+  /** The language of the names on screen, which is the order of pages that were never moved. */
+  locale?: string
+  /** From tabs that were opened before 0.6.0: the row it goes to, counted as that tab shows them. */
+  newIndex?: number
+}
+
+/** A page or folder in the tree, by its own ID and collection. */
+export interface TreeItemRef {
+  type: 'page' | 'folder'
+  /** Required for a page. */
+  collection?: string
+  id: string
 }
 
 /**

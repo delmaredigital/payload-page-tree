@@ -90,20 +90,8 @@ export function buildTreeStructure(
     }
   }
 
-  // Sort folders and pages within each level by sortOrder, then name
   const sortNodes = (nodes: TreeNode[]) => {
-    nodes.sort((a, b) => {
-      // First by sortOrder
-      if (a.sortOrder !== b.sortOrder) {
-        return a.sortOrder - b.sortOrder
-      }
-      // Then folders first, then pages
-      if (a.type !== b.type) {
-        return a.type === 'folder' ? -1 : 1
-      }
-      // Then alphabetically by name
-      return a.name.localeCompare(b.name)
-    })
+    nodes.sort(compareInLevel)
     // Recursively sort children
     for (const node of nodes) {
       if (node.children.length > 0) {
@@ -117,6 +105,13 @@ export function buildTreeStructure(
   countPages(tree)
 
   return tree
+}
+
+/** The order in a folder: by number, and where that is the same, folders first and then by name. */
+export function compareInLevel(a: Pick<TreeNode, 'name' | 'sortOrder' | 'type'>, b: Pick<TreeNode, 'name' | 'sortOrder' | 'type'>): number {
+  if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder
+  if (a.type !== b.type) return a.type === 'folder' ? -1 : 1
+  return a.name.localeCompare(b.name)
 }
 
 /** Give every folder the number of pages in it and in the folders below it. */

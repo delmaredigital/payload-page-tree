@@ -5,6 +5,8 @@ beforeEach(() => vi.spyOn(console, 'error').mockImplementation(() => {}))
 afterEach(() => vi.restoreAllMocks())
 
 describe.each(['move', 'reorder'] as const)('%s page results', path => {
+  // An index past the end is the last place
+  const sortOrder = path === 'move' ? 1024 : 7
   const body = (id: string, collection?: string) => ({
     type: 'page',
     ...(collection !== undefined ? { collection } : {}),
@@ -21,9 +23,9 @@ describe.each(['move', 'reorder'] as const)('%s page results', path => {
     expect(await response.json()).toEqual({ success: true })
     expect(f.update).toHaveBeenCalledTimes(1)
     expect(f.update).toHaveBeenCalledWith(expect.objectContaining({
-      collection: 'posts', req: f.req, overrideAccess: false, data: expect.objectContaining({ sortOrder: 7 }),
+      collection: 'posts', req: f.req, overrideAccess: false, data: expect.objectContaining({ sortOrder }),
     }))
-    expect(f.rows.posts[0].sortOrder).toBe(7)
+    expect(f.rows.posts[0].sortOrder).toBe(sortOrder)
     if (path === 'move') expect(f.rows.posts[0].folder).toBe('root')
     expect(f.rows.pages).toEqual(beforePages)
   })

@@ -1,11 +1,12 @@
 import { commitTransaction, initTransaction, killTransaction } from 'payload'
 import type { PayloadHandler, CollectionSlug, PayloadRequest } from 'payload'
 import { foldersAreCollections } from '../folders.js'
-import type { MovePayload, ReorderPayload, CreatePayload, BuildSlugFn, FolderDocument, SlugHistoryEntry } from '../types.js'
+import type { MovePayload, ReorderPayload, CreatePayload, BuildSlugFn, FolderDocument, SlugHistoryEntry, TreeItemRef } from '../types.js'
 import { trustedRead, userRead } from '../utils/readAccess.js'
 import { slugify } from '../utils/getFolderPath.js'
 import { getRedirectMap } from '../utils/redirectMap.js'
 import { updatePage } from '../utils/updatePage.js'
+import { findOrder, FolderChanged, moveTogether, orderContext } from '../utils/order.js'
 import { namedLanguage } from '../utils/namedLanguage.js'
 import {
   findAvailableSegment,
@@ -103,7 +104,15 @@ function failure(error: unknown, fallback: string, folder?: { startedAt: number;
   if (isBusy(error)) {
     return Response.json({ error: 'Someone else changed the same pages at that moment. Please try again.' }, { status: 503 })
   }
+  if (error instanceof FolderChanged) return Response.json({ error: error.message }, { status: 409 })
   return Response.json({ error: error instanceof Error ? error.message : fallback }, { status: operationErrorStatus(error) })
+}
+
+function isItemRef(item: unknown, collections: string[]): item is TreeItemRef {
+  if (!item || typeof item !== 'object') return false
+  const { type, id, collection } = item as Partial<TreeItemRef>
+  if (!id || (typeof id !== 'string' && typeof id !== 'number')) return false
+  return type === 'folder' || (type === 'page' && collections.includes(collection as string))
 }
 
 /**
@@ -139,7 +148,7 @@ async function updateReadableTarget(update: () => Promise<unknown>) {
 }
 
 /**
- * Move a page or folder to a new parent and/or position
+ * Move a page or folder to a new parent and/or position, `before` or `after` one that is there
  *
  * When moving folders, accepts optional `updateSlugs` parameter:
  * - `true`: Cascade slug updates to all nested pages (matches new folder path)
@@ -157,7 +166,7 @@ export function createMoveHandler(options: TreeEndpointOptions): PayloadHandler 
         return Response.json({ error: 'Missing required fields: type, id' }, { status: 400 })
       }
 
-      const { type, id, newParentId, newIndex, updateSlugs = false, collection: targetCollection } = body
+      const { type, id, newParentId, newIndex, before, after, locale, updateSlugs = false, collection: targetCollection } = body
       if (type !== 'page' && type !== 'folder') {
         return Response.json({ error: 'type must be "page" or "folder"' }, { status: 400 })
       }
@@ -170,36 +179,41 @@ export function createMoveHandler(options: TreeEndpointOptions): PayloadHandler 
         return Response.json({ error: 'Pages and folders can only be moved into a folder' }, { status: 400 })
       }
 
-      // Resolve the target first, then the destination: a hidden destination gets
-      // the same 404 as a missing one, as for create.
-      const requireReadableDestination = async () => {
-        if (newParentId) await requireReadableFolder(req, folderSlug, newParentId)
+      for (const neighbor of [before, after]) {
+        if (neighbor !== undefined && !isItemRef(neighbor, collections)) {
+          return Response.json({ error: 'before and after must name a page or folder, with its type, id and, for a page, a configured collection' }, { status: 400 })
+        }
       }
 
-      if (type === 'folder') {
-        // Move folder - pass updateSlugs context to trigger cascade if requested
-        await requireReadableTarget(req, folderSlug, id)
-        await requireReadableDestination()
-        const language = await namedLanguage(req, folderSlug, id, 'name')
-        await updateReadableTarget(() => req.payload.update({
-          collection: folderSlug as CollectionSlug,
-          id,
-          data: { folder: newParentId || null, sortOrder: newIndex },
-          context: { updateSlugs, slugChangeReason: 'move' },
-          ...language,
-          ...userRead(req),
-        }))
-      } else {
-        const collection = await resolveReadablePageCollection(req, collections, id, targetCollection)
-        await requireReadableDestination()
-        await updateReadableTarget(() => updatePage(req, {
-          collection,
-          id,
-          data: { folder: newParentId || null, sortOrder: newIndex },
-          context: { updateSlugs, slugChangeReason: 'move' },
-          access: userRead(req),
-        }))
-      }
+      // Resolve the target first, then the destination: a hidden destination gets
+      // the same 404 as a missing one, as for create.
+      const collection = type === 'folder' ? folderSlug : await resolveReadablePageCollection(req, collections, id, targetCollection)
+      if (type === 'folder') await requireReadableTarget(req, folderSlug, id)
+      const parent = newParentId ? await requireReadableFolder(req, folderSlug, newParentId) : null
+
+      await moveTogether(req, async () => {
+        const place = { before, after, index: typeof newIndex === 'number' ? newIndex : undefined }
+        const { localization } = req.payload.config ?? {}
+        const shown = localization && localization.localeCodes.includes(locale as string) ? locale : undefined
+        const { sortOrder, makeRoom } = await findOrder(req, options, { collection, id }, parent?.id ?? null, place, shown)
+        const data = { folder: newParentId || null, sortOrder }
+        const context = { updateSlugs, slugChangeReason: 'move', ...orderContext(collection, id) }
+        if (type === 'folder') {
+          const language = await namedLanguage(req, folderSlug, id, 'name')
+          await updateReadableTarget(() => req.payload.update({
+            collection: folderSlug as CollectionSlug,
+            id,
+            data,
+            context,
+            ...language,
+            ...userRead(req),
+          }))
+        } else {
+          await updateReadableTarget(() => updatePage(req, { collection, id, data, context, access: userRead(req), asked: startedAt }))
+        }
+        // Only now: the user may change the page, so its neighbors may make room for it
+        await makeRoom()
+      })
 
       return Response.json({ success: true })
     } catch (error) {
@@ -238,6 +252,7 @@ export function createReorderHandler(options: TreeEndpointOptions): PayloadHandl
             collection: folderSlug as CollectionSlug,
             id: item.id,
             data: { sortOrder: item.sortOrder },
+            context: orderContext(folderSlug, item.id),
             ...(await namedLanguage(req, folderSlug, item.id, 'name')),
             ...userRead(req),
           })
@@ -254,6 +269,7 @@ export function createReorderHandler(options: TreeEndpointOptions): PayloadHandl
             collection: target.collection,
             id: target.id,
             data: { sortOrder: target.sortOrder },
+            context: orderContext(target.collection, target.id),
             access: userRead(req),
           }))
         }
