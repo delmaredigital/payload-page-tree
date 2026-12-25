@@ -87,7 +87,7 @@ describe.runIf(databaseName === 'Postgres' && hasTransactions)('two servers on o
     const name = newName()
     const one = await start('server-one', { name })
     const api = [await client(one.config, one.payload, 'server-one')]
-    const two = await start('server-two', { name })
+    const two = await start('server-two', { name, hasTables: true })
     api.push(async (method, path, body) => {
       const { handleEndpoints } = await import('payload')
       const { token } = await two.payload.login({ collection: 'users', data: { email: 'editor@example.com', password: 'test-password' } })
