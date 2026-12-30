@@ -30,6 +30,8 @@ export { getFolderPath, slugify } from './utils/getFolderPath.js'
 export { buildTreeStructure } from './utils/buildTree.js'
 export type { BuildTreeOptions } from './utils/buildTree.js'
 export { getRedirectMap } from './utils/redirectMap.js'
+export { getFolderPages } from './utils/folderPages.js'
+export type { FolderPage, FolderPagesOptions } from './utils/folderPages.js'
 export type { ReadAccessOptions } from './utils/readAccess.js'
 // Components are exported via /client and /rsc subpaths for proper import map resolution
 

@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.7.0] - 2026-12-30
+
+### Added
+
+- **The pages of a folder, for your site**: `getFolderPages(payload, folderId)` returns the pages in a folder in the order of the tree, for a menu or for a list of a section's pages. It reads as a visitor does: published pages only, with your access rules, and in the language you ask for. [How to use it](https://plugins.delmaredigital.com/docs/page-tree/guides/extensibility#the-pages-of-a-folder).
+
 ## [0.6.0] - 2026-12-24
 
 **This version needs Payload 3.54.0 or later** (it was 3.40.0), or Payload 4 from 4.0.0-beta.15 as before. The order of pages and folders can only be kept from there on: before 3.50, restoring a version brought its old order back past every plugin, and before 3.54, SQL databases gave a page a new “last modified” date when only its place changed. If your site is on an older Payload, update Payload first, and then this plugin.
